@@ -1,0 +1,15 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Resume storage: Scoped per-user under users/{userId}/resumes/{resumeId}/{fileName}
+    // Only the authenticated owner can upload, read, update, or delete their resume files.
+    match /users/{userId}/resumes/{resumeId}/{fileName} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null 
+        && request.auth.uid == userId
+        && request.resource.size <= 5 * 1024 * 1024
+        && (request.resource.contentType.matches('application/pdf') 
+            || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
+    }
+  }
+}

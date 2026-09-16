@@ -1,0 +1,7 @@
+{
+  "name": "ResumeAI",
+  "description": "AI Resume Analyzer & Career Optimization Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+

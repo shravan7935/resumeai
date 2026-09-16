@@ -1,0 +1,86 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions for security validation
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.auth.uid == request.resource.data.userId;
+    }
+
+    function isUserIdImmutable() {
+      return request.resource.data.userId == resource.data.userId;
+    }
+
+    // Users collection: users can only read, create, and update their own document
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if false;
+    }
+
+    // Resumes collection: users can only manage their own resumes
+    match /resumes/{resumeId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string && request.resource.data.fileName is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // Analyses collection: users can only manage their own analysis records
+    match /analyses/{analysisId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // JobMatches collection: users can only manage their own job match evaluations
+    match /jobMatches/{jobMatchId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // CoverLetters collection: users can only manage their own cover letters
+    match /coverLetters/{coverLetterId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // RecommendationActions collection: users can only manage their own recommendation actions
+    match /recommendationActions/{actionId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string && request.resource.data.analysisId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable()
+                    && request.resource.data.analysisId == resource.data.analysisId
+                    && request.resource.data.title == resource.data.title
+                    && request.resource.data.problem == resource.data.problem
+                    && request.resource.data.whyItMatters == resource.data.whyItMatters
+                    && request.resource.data.suggestedAction == resource.data.suggestedAction
+                    && request.resource.data.priority == resource.data.priority
+                    && (request.resource.data.status == 'completed' || request.resource.data.status == 'not_started');
+      allow delete: if isDocOwner();
+    }
+
+    // Deny all other collections by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+

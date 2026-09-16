@@ -1,0 +1,402 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile and career preferences",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full name of the user"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Profile picture URL"
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Primary target career title"
+        },
+        "experienceLevel": {
+          "type": "string",
+          "description": "Experience tier"
+        },
+        "university": {
+          "type": "string",
+          "description": "University or institution"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last profile update timestamp"
+        }
+      },
+      "required": ["uid", "email"]
+    },
+    "Resume": {
+      "title": "Resume",
+      "description": "User uploaded resume metadata and Firebase Storage link",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique resume identifier"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original file name"
+        },
+        "fileType": {
+          "type": "string",
+          "description": "MIME type (PDF or DOCX)"
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "File size in bytes"
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Firebase Storage path"
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "Direct download or preview URL"
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Target job role specified for this resume"
+        },
+        "experienceLevel": {
+          "type": "string",
+          "description": "Seniority / experience tier"
+        },
+        "jobDescription": {
+          "type": "string",
+          "description": "Optional matched job description"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Soft-delete timestamp if archived"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["id", "userId", "fileName", "fileType", "fileSize", "storagePath", "downloadUrl", "targetRole", "experienceLevel"]
+    },
+    "Analysis": {
+      "title": "Analysis",
+      "description": "Resume AI diagnosis, scoring, ATS audit, and career recommendations",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique analysis record identifier"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "resumeId": {
+          "type": "string",
+          "description": "Reference ID of the analyzed resume"
+        },
+        "previousAnalysisId": {
+          "type": "string",
+          "description": "Reference ID to predecessor analysis if re-analyzed"
+        },
+        "resumeFileName": {
+          "type": "string",
+          "description": "Filename of the analyzed resume"
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Target job role evaluated"
+        },
+        "experienceLevel": {
+          "type": "string",
+          "description": "Candidate experience level"
+        },
+        "jobDescription": {
+          "type": "string",
+          "description": "Job description evaluated against"
+        },
+        "jobDescriptionProvided": {
+          "type": "boolean",
+          "description": "Whether a job description was supplied during evaluation"
+        },
+        "overallScore": {
+          "type": "number",
+          "description": "Overall score out of 100"
+        },
+        "atsScore": {
+          "type": "number",
+          "description": "ATS compatibility percentage"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "processing", "completed", "failed"],
+          "description": "Lifecycle status of the analysis"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp"
+        }
+      },
+      "required": ["id", "userId", "resumeFileName", "targetRole", "experienceLevel", "overallScore", "atsScore", "status"]
+    },
+    "JobMatch": {
+      "title": "JobMatch",
+      "description": "Real AI Job Matching comparison between a specific resume and job description",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique job match record identifier"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "resumeId": {
+          "type": "string",
+          "description": "Reference ID of the matched resume"
+        },
+        "resumeFileName": {
+          "type": "string",
+          "description": "Filename of the matched resume"
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Target job title"
+        },
+        "jobDescription": {
+          "type": "string",
+          "description": "Specific job description requirements text"
+        },
+        "matchScore": {
+          "type": "number",
+          "description": "Compatibility match score between 0 and 100"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Executive summary of match alignment and gaps"
+        },
+        "readinessLevel": {
+          "type": "string",
+          "enum": ["Strong Match", "Good Match", "Partial Match", "Low Match"],
+          "description": "Readiness tier for job application"
+        },
+        "readinessSummary": {
+          "type": "string",
+          "description": "Actionable assessment of job application readiness"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp"
+        }
+      },
+      "required": ["id", "userId", "resumeId", "resumeFileName", "jobDescription", "matchScore", "summary", "readinessLevel", "readinessSummary"]
+    },
+    "CoverLetter": {
+      "title": "CoverLetter",
+      "description": "Tailored cover letter generated from candidate resume and target job requirements",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique cover letter identifier"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "resumeId": {
+          "type": "string",
+          "description": "Reference ID of the source resume"
+        },
+        "resumeFileName": {
+          "type": "string",
+          "description": "Filename of the source resume"
+        },
+        "jobMatchId": {
+          "type": "string",
+          "description": "Optional reference ID of associated job match"
+        },
+        "analysisId": {
+          "type": "string",
+          "description": "Optional reference ID of associated analysis"
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Target job title"
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Company name"
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Recipient or hiring manager name"
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["Formal", "Confident", "Conversational", "Technical"],
+          "description": "Tone applied to the letter"
+        },
+        "letterBody": {
+          "type": "string",
+          "description": "Full formatted cover letter text"
+        },
+        "highlightsUsed": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Key achievements and skills featured from resume"
+        },
+        "wordCount": {
+          "type": "number",
+          "description": "Total word count of the letter body"
+        },
+        "customNotes": {
+          "type": "string",
+          "description": "Optional candidate focus area or custom notes"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["id", "userId", "resumeId", "targetRole", "tone", "letterBody"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "entity": "User",
+      "description": "User profile documents",
+      "rules": {
+        "read": "request.auth != null && request.auth.uid == userId",
+        "create": "request.auth != null && request.auth.uid == userId",
+        "update": "request.auth != null && request.auth.uid == userId",
+        "delete": "false"
+      }
+    },
+    "/resumes/{resumeId}": {
+      "entity": "Resume",
+      "description": "User uploaded resume metadata documents",
+      "rules": {
+        "create": "request.auth != null && request.auth.uid == request.resource.data.userId",
+        "read": "request.auth != null && request.auth.uid == resource.data.userId",
+        "update": "request.auth != null && request.auth.uid == resource.data.userId",
+        "delete": "request.auth != null && request.auth.uid == resource.data.userId"
+      }
+    },
+    "/analyses/{analysisId}": {
+      "entity": "Analysis",
+      "description": "User resume analysis diagnostic reports",
+      "rules": {
+        "create": "request.auth != null && request.auth.uid == request.resource.data.userId",
+        "read": "request.auth != null && request.auth.uid == resource.data.userId",
+        "update": "request.auth != null && request.auth.uid == resource.data.userId",
+        "delete": "request.auth != null && request.auth.uid == resource.data.userId"
+      }
+    },
+    "/jobMatches/{jobMatchId}": {
+      "entity": "JobMatch",
+      "description": "User specific job match evaluations",
+      "rules": {
+        "create": "request.auth != null && request.auth.uid == request.resource.data.userId",
+        "read": "request.auth != null && request.auth.uid == resource.data.userId",
+        "update": "request.auth != null && request.auth.uid == resource.data.userId",
+        "delete": "request.auth != null && request.auth.uid == resource.data.userId"
+      }
+    },
+    "/coverLetters/{coverLetterId}": {
+      "entity": "CoverLetter",
+      "description": "User tailored cover letter documents",
+      "rules": {
+        "create": "request.auth != null && request.auth.uid == request.resource.data.userId",
+        "read": "request.auth != null && request.auth.uid == resource.data.userId",
+        "update": "request.auth != null && request.auth.uid == resource.data.userId",
+        "delete": "request.auth != null && request.auth.uid == resource.data.userId"
+      }
+    }
+  },
+  "indexes": [
+    {
+      "collectionGroup": "coverLetters",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "analyses",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "jobMatches",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "resumes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    }
+  ]
+}
