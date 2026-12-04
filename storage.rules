@@ -11,5 +11,9 @@ service firebase.storage {
         && (request.resource.contentType.matches('application/pdf') 
             || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
     }
+    // Allow user to delete all files in their resumes folder during account deletion
+    match /users/{userId}/resumes/{allPaths=**} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+    }
   }
 }

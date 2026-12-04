@@ -3,11 +3,13 @@ import { BrowserRouter } from 'react-router-dom';
 import { ToastProvider } from './components/ui/Toast';
 import { AuthProvider } from './context/AuthContext';
 import { AnalysisProvider } from './context/AnalysisContext';
+import { ScrollToHash } from './components/common/ScrollToHash';
 import { AppRoutes } from './routes/AppRoutes';
 
 export default function App() {
   return (
     <BrowserRouter>
+      <ScrollToHash />
       <ToastProvider>
         <AuthProvider>
           <AnalysisProvider>
@@ -18,4 +20,3 @@ export default function App() {
     </BrowserRouter>
   );
 }
-

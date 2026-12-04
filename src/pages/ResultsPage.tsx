@@ -281,6 +281,7 @@ export const ResultsPage: React.FC = () => {
       jobDescription: dbAnalysis?.jobDescription || currentAnalysis?.jobDescription || '',
       extractedText: dbAnalysis?.extractedText || currentAnalysis?.extractedText || '',
       resumeId: dbAnalysis?.resumeId || currentAnalysis?.resumeId,
+      downloadUrl: dbAnalysis?.downloadUrl || currentAnalysis?.downloadUrl,
       previousAnalysisId: id && id !== 'demo' ? id : undefined,
     });
     navigate('/analyze');

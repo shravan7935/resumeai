@@ -14,9 +14,10 @@ import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { useAnalysis } from '../context/AnalysisContext';
 import { useAuth } from '../context/AuthContext';
-import { AnalysisInput, ResumeAnalysis } from '../types';
+import { AnalysisInput, ResumeAnalysis, Analysis } from '../types';
 import { analyzeResume } from '../services/geminiService';
 import { createAnalysis, updateAnalysis } from '../services/analysisService';
+import { saveLocalAnalysis } from '../lib/storage/localStore';
 import { useToast } from '../hooks/useToast';
 
 interface Step {
@@ -159,11 +160,12 @@ export const AnalyzingPage: React.FC = () => {
     setIsCompleted(false);
     setIsAnalyzing(true);
     setCurrentStepIndex(0);
-    setProgress(20);
+    setProgress(15);
 
     const inputData: AnalysisInput = {
       resumeId: locationState?.resumeId || currentAnalysis?.resumeId,
       previousAnalysisId: locationState?.previousAnalysisId || currentAnalysis?.previousAnalysisId,
+      resumeFile: locationState?.resumeFile || currentAnalysis?.resumeFile || null,
       resumeFileName: fileName,
       resumeFileType: locationState?.resumeFileType || currentAnalysis?.resumeFileType || 'PDF Document',
       resumeFileSize: locationState?.resumeFileSize || currentAnalysis?.resumeFileSize || '245 KB',
@@ -175,44 +177,59 @@ export const AnalyzingPage: React.FC = () => {
 
     let pendingDocId: string | null = null;
 
-    // Create initial processing record in Firestore for authenticated users
+    // Create initial processing record in Firestore for authenticated users with timeout
     if (currentUser?.uid) {
       try {
-        const initialDoc = await createAnalysis({
-          userId: currentUser.uid,
-          resumeId: inputData.resumeId,
-          previousAnalysisId: inputData.previousAnalysisId,
-          resumeFileName: fileName,
-          resumeFileType: inputData.resumeFileType,
-          resumeFileSize: inputData.resumeFileSize,
-          targetRole,
-          experienceLevel,
-          jobDescription,
-          extractedText,
-          overallScore: 0,
-          atsScore: 0,
-          contentScore: 0,
-          skillsScore: 0,
-          experienceScore: 0,
-          formattingScore: 0,
-          keywordScore: 0,
-          roleMatchScore: 0,
-          summary: '',
-          strengths: [],
-          weaknesses: [],
-          missingSkills: [],
-          missingKeywords: [],
-          recommendations: [],
-          jobReadiness: {
-            level: 'Good',
-            summary: 'Analysis in progress...',
-          },
-          matchedSkills: [],
-          status: 'processing',
-        });
+        const createWithTimeout = async () => {
+          let timer: NodeJS.Timeout | undefined;
+          const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('createAnalysis timed out')), 5000);
+          });
+          try {
+            return await Promise.race([
+              createAnalysis({
+                userId: currentUser.uid,
+                resumeId: inputData.resumeId,
+                previousAnalysisId: inputData.previousAnalysisId,
+                resumeFileName: fileName,
+                resumeFileType: inputData.resumeFileType,
+                resumeFileSize: inputData.resumeFileSize,
+                targetRole,
+                experienceLevel,
+                jobDescription,
+                extractedText,
+                overallScore: 0,
+                atsScore: 0,
+                contentScore: 0,
+                skillsScore: 0,
+                experienceScore: 0,
+                formattingScore: 0,
+                keywordScore: 0,
+                roleMatchScore: 0,
+                summary: '',
+                strengths: [],
+                weaknesses: [],
+                missingSkills: [],
+                missingKeywords: [],
+                recommendations: [],
+                jobReadiness: {
+                  level: 'Good',
+                  summary: 'Analysis in progress...',
+                },
+                matchedSkills: [],
+                status: 'processing',
+              }),
+              timeout,
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        };
+
+        const initialDoc = await createWithTimeout();
         pendingDocId = initialDoc.id;
       } catch (dbErr) {
-        console.error('Failed to create initial processing analysis record in Firestore:', dbErr);
+        console.warn('[AnalyzingPage] Cloud processing record deferred to localStore:', dbErr);
       }
     }
 
@@ -230,8 +247,6 @@ export const AnalyzingPage: React.FC = () => {
 
     try {
       const result = await analyzeResume(inputData);
-
-      clearInterval(stageTimer);
 
       if (!isMountedRef.current) return;
 
@@ -267,7 +282,7 @@ export const AnalyzingPage: React.FC = () => {
             id: pendingDocId,
           };
         } catch (dbErr) {
-          console.error('Failed to update analysis to completed status in Firestore:', dbErr);
+          console.warn('[AnalyzingPage] Firestore updateAnalysis deferred to localStore:', dbErr);
         }
       } else if (currentUser?.uid) {
         // Fallback creation if pendingDocId wasn't created initially
@@ -309,39 +324,61 @@ export const AnalyzingPage: React.FC = () => {
             id: savedDoc.id,
           };
         } catch (dbErr) {
-          console.error('Failed to persist analysis to Firestore:', dbErr);
+          console.warn('[AnalyzingPage] Firestore saveAnalysis fallback to localStore:', dbErr);
         }
       }
 
-      // Save real result in context
+      // Guarantee an ID exists so the results page can load without issue
+      if (!finalResult.id) {
+        finalResult = {
+          ...finalResult,
+          id: `analysis-${Date.now()}`,
+        };
+      }
+
+      // Save real result in local storage & context
+      if (currentUser?.uid) {
+        try {
+          saveLocalAnalysis(currentUser.uid, {
+            ...finalResult,
+            userId: currentUser.uid,
+            resumeFileName: fileName || 'Resume.pdf',
+            status: 'completed',
+          } as Analysis);
+        } catch {
+          // ignore localStore error
+        }
+      }
+
       saveAnalysisResult(finalResult);
       setCompletedAnalysis(finalResult);
       setCurrentStepIndex(4);
       setProgress(100);
       setIsCompleted(true);
-      setIsAnalyzing(false);
 
       toast.success('Analysis Ready', `Resume analysis for ${targetRole} completed.`);
     } catch (err: unknown) {
-      clearInterval(stageTimer);
-
       if (pendingDocId && currentUser?.uid) {
         try {
           await updateAnalysis(pendingDocId, { status: 'failed' });
-        } catch (dbErr) {
-          console.error('Failed to mark analysis as failed in Firestore:', dbErr);
+        } catch {
+          // ignore cleanup error
         }
       }
 
       if (!isMountedRef.current) return;
 
-      setIsAnalyzing(false);
       const message =
         err instanceof Error
           ? err.message
           : 'Unable to analyze your resume right now. Please try again in a moment.';
       setErrorMessage(message);
       toast.error('Analysis Failed', message);
+    } finally {
+      clearInterval(stageTimer);
+      if (isMountedRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 

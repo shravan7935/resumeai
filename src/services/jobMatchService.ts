@@ -82,9 +82,11 @@ export async function matchJobWithGemini(input: JobMatchInput): Promise<JobMatch
         ? errorData.error
         : errorData.error?.message) ||
       (response.status === 401
-        ? 'Please sign in to use Job Match.'
+        ? 'Your session has expired. Please sign in again.'
+        : response.status === 403
+        ? 'You do not have permission to access this resume.'
         : response.status === 404
-        ? 'Unable to access this resume.'
+        ? 'This resume file could not be found. Please upload it again.'
         : response.status === 504
         ? 'Job match analysis timed out. Please try again.'
         : response.status === 429
@@ -145,13 +147,34 @@ export async function createJobMatch(
  * Retrieves all Job Match evaluations created by the current authenticated user.
  * Sorted from newest to oldest with safe pagination limit.
  */
-export async function getUserJobMatches(limitCount: number = 20): Promise<JobMatchResult[]> {
+export interface GetUserJobMatchesOptions {
+  timeoutMs?: number;
+}
+
+/**
+ * Retrieves all Job Match evaluations created by the current authenticated user.
+ * Sorted from newest to oldest with safe pagination limit, timeout protection,
+ * and resilient localStore fallback.
+ */
+export async function getUserJobMatches(
+  limitCount: number = 20,
+  options?: GetUserJobMatchesOptions
+): Promise<JobMatchResult[]> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     return [];
   }
 
   const effectiveLimit = Math.max(1, Math.min(100, limitCount));
+  const timeoutMs = options?.timeoutMs || 3500;
+
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('Job matches query timed out')),
+      timeoutMs
+    );
+  });
 
   try {
     const q = query(
@@ -161,36 +184,57 @@ export async function getUserJobMatches(limitCount: number = 20): Promise<JobMat
       limit(effectiveLimit)
     );
 
-    const snapshot = await getDocs(q);
+    const snapshot = (await Promise.race([getDocs(q), timeoutPromise])) as any;
     const matches: JobMatchResult[] = [];
 
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data() as JobMatchResult;
-      matches.push({
-        ...data,
-        id: docSnap.id,
+    if (snapshot && typeof snapshot.forEach === 'function') {
+      snapshot.forEach((docSnap: any) => {
+        if (!docSnap || (typeof docSnap.exists === 'function' && !docSnap.exists())) return;
+        const data = docSnap.data() as JobMatchResult;
+        if (data && typeof data === 'object') {
+          matches.push({
+            ...data,
+            id: docSnap.id,
+          });
+        }
       });
-    });
+    }
 
-    return matches;
+    if (matches.length > 0) {
+      matches.forEach((m) => saveLocalJobMatch(currentUser.uid, m));
+      return matches;
+    }
   } catch (err) {
     console.warn('Job match query with composite ordering fallback:', err);
+    let fallbackTimer: NodeJS.Timeout | undefined;
+    const fallbackTimeoutPromise = new Promise<never>((_, reject) => {
+      fallbackTimer = setTimeout(
+        () => reject(new Error('Job matches fallback query timed out')),
+        timeoutMs
+      );
+    });
+
     try {
       const fallbackQuery = query(
         collection(db, 'jobMatches'),
         where('userId', '==', currentUser.uid)
       );
 
-      const snapshot = await getDocs(fallbackQuery);
+      const snapshot = (await Promise.race([getDocs(fallbackQuery), fallbackTimeoutPromise])) as any;
       const matches: JobMatchResult[] = [];
 
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data() as JobMatchResult;
-        matches.push({
-          ...data,
-          id: docSnap.id,
+      if (snapshot && typeof snapshot.forEach === 'function') {
+        snapshot.forEach((docSnap: any) => {
+          if (!docSnap || (typeof docSnap.exists === 'function' && !docSnap.exists())) return;
+          const data = docSnap.data() as JobMatchResult;
+          if (data && typeof data === 'object') {
+            matches.push({
+              ...data,
+              id: docSnap.id,
+            });
+          }
         });
-      });
+      }
 
       // Sort by createdAt descending in memory
       matches.sort((a, b) => {
@@ -215,7 +259,11 @@ export async function getUserJobMatches(limitCount: number = 20): Promise<JobMat
       }
     } catch (fallbackErr) {
       console.warn('Error fetching user job matches from Firestore:', fallbackErr);
+    } finally {
+      if (fallbackTimer) clearTimeout(fallbackTimer);
     }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   const locals = getLocalJobMatches(currentUser.uid);

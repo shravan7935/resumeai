@@ -29,6 +29,7 @@ import { Resume, CoverLetterTone, CoverLetterResult, SavedCoverLetter } from '..
 import {
   generateCoverLetterWithGemini,
   saveCoverLetter,
+  updateCoverLetter,
   exportCoverLetterPdf,
   downloadBlobAsFile,
   downloadCoverLetterText,
@@ -36,6 +37,7 @@ import {
   CoverLetterError,
 } from '../../services/coverLetterService';
 import { extractResumeTextFromUrl } from '../../services/resumeParser';
+import { resolveResumeText } from '../../services/resumeService';
 
 interface CoverLetterGeneratorModalProps {
   isOpen: boolean;
@@ -111,6 +113,7 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isSaved, setIsSaved] = useState<boolean>(false);
+  const [savedLetterId, setSavedLetterId] = useState<string | null>(null);
 
   // Sync initial props when modal opens or initial values change
   useEffect(() => {
@@ -130,23 +133,13 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
     if (generatedLetter) {
       setEditedLetterBody(generatedLetter.letterBody);
       setIsSaved(false);
+      setSavedLetterId(null);
     }
   }, [generatedLetter]);
 
   // Helper to extract candidate resume text
   const getResumeContent = async (resume: Resume): Promise<string> => {
-    if (resume.downloadUrl) {
-      try {
-        const textResult = await extractResumeTextFromUrl(resume.downloadUrl, resume.fileName);
-        if (textResult.success && textResult.text && textResult.text.trim().length >= 20) {
-          return textResult.text;
-        }
-      } catch (err) {
-        console.warn('Could not extract text from download URL:', err);
-      }
-    }
-
-    return `Resume: ${resume.fileName}. Target Role: ${resume.targetRole || 'Professional'}. Experience Level: ${resume.experienceLevel || 'Mid-Senior'}.`;
+    return resolveResumeText(resume);
   };
 
   const handleGenerate = async () => {
@@ -272,27 +265,50 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
     setIsSaving(true);
     try {
       const activeResume = resumes.find((r) => r.id === selectedResumeId);
-      const saved = await saveCoverLetter({
-        resumeId: selectedResumeId,
-        resumeFileName: activeResume?.fileName,
-        jobMatchId: initialJobMatchId,
-        targetRole: targetRole.trim() || generatedLetter?.role || 'Target Role',
-        companyName: companyName.trim() || generatedLetter?.company || undefined,
-        recipientName: recipientName.trim() || generatedLetter?.recipient || undefined,
-        tone: selectedTone,
-        letterBody: editedLetterBody,
-        highlightsUsed: generatedLetter?.highlightsUsed || [],
-        wordCount: editedLetterBody.split(/\s+/).filter(Boolean).length,
-        customNotes: customNotes.trim() || undefined,
-      });
 
-      setIsSaved(true);
-      toast.success('Cover letter saved to your library!');
-      if (onLetterSaved) {
-        onLetterSaved(saved);
+      if (savedLetterId) {
+        // Update existing saved cover letter record in-place without duplicating
+        const updated = await updateCoverLetter(savedLetterId, {
+          targetRole: targetRole.trim() || generatedLetter?.role || 'Target Role',
+          companyName: companyName.trim() || generatedLetter?.company || undefined,
+          recipientName: recipientName.trim() || generatedLetter?.recipient || undefined,
+          tone: selectedTone,
+          letterBody: editedLetterBody,
+          wordCount: editedLetterBody.split(/\s+/).filter(Boolean).length,
+          customNotes: customNotes.trim() || undefined,
+        });
+
+        setIsSaved(true);
+        toast.success('Cover letter updated in your library!');
+        if (onLetterSaved) {
+          onLetterSaved(updated);
+        }
+      } else {
+        // Create initial saved cover letter record
+        const saved = await saveCoverLetter({
+          resumeId: selectedResumeId,
+          resumeFileName: activeResume?.fileName,
+          jobMatchId: initialJobMatchId,
+          targetRole: targetRole.trim() || generatedLetter?.role || 'Target Role',
+          companyName: companyName.trim() || generatedLetter?.company || undefined,
+          recipientName: recipientName.trim() || generatedLetter?.recipient || undefined,
+          tone: selectedTone,
+          letterBody: editedLetterBody,
+          highlightsUsed: generatedLetter?.highlightsUsed || [],
+          wordCount: editedLetterBody.split(/\s+/).filter(Boolean).length,
+          customNotes: customNotes.trim() || undefined,
+        });
+
+        setSavedLetterId(saved.id);
+        setIsSaved(true);
+        toast.success('Cover letter saved to your library!');
+        if (onLetterSaved) {
+          onLetterSaved(saved);
+        }
       }
-    } catch (err) {
-      toast.error('Failed to save cover letter to library.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save cover letter to library.';
+      toast.error(msg);
     } finally {
       setIsSaving(false);
     }
@@ -572,7 +588,10 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
               <div className="relative">
                 <Textarea
                   value={editedLetterBody}
-                  onChange={(e) => setEditedLetterBody(e.target.value)}
+                  onChange={(e) => {
+                    setEditedLetterBody(e.target.value);
+                    if (isSaved) setIsSaved(false);
+                  }}
                   rows={14}
                   className="font-sans text-xs leading-relaxed text-slate-800 p-4 border-slate-300 focus:border-indigo-500 shadow-inner bg-white"
                 />
@@ -630,7 +649,13 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
                 disabled={isSaving || isSaved}
                 onClick={handleSaveToLibrary}
               >
-                {isSaving ? 'Saving...' : isSaved ? 'Saved to Library' : 'Save to Library'}
+                {isSaving
+                  ? 'Saving...'
+                  : isSaved
+                  ? (savedLetterId ? 'Updated in Library' : 'Saved to Library')
+                  : savedLetterId
+                  ? 'Update in Library'
+                  : 'Save to Library'}
               </Button>
             </div>
           </div>

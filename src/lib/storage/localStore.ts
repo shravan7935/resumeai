@@ -4,6 +4,8 @@ import {
   Analysis,
   JobMatchResult,
   SavedCoverLetter,
+  SavedSkillRoadmap,
+  JobApplication,
 } from '../../types';
 
 export interface LocalRegisteredAccount {
@@ -31,6 +33,8 @@ const STORAGE_KEYS = {
   ANALYSES_PREFIX: 'resumeai_analyses_',
   JOB_MATCHES_PREFIX: 'resumeai_jobmatches_',
   COVER_LETTERS_PREFIX: 'resumeai_coverletters_',
+  SKILL_ROADMAPS_PREFIX: 'resumeai_skillroadmaps_',
+  APPLICATIONS_PREFIX: 'resumeai_applications_',
 };
 
 // Safe JSON parser
@@ -105,6 +109,27 @@ export function getLocalUserProfile(uid: string): UserProfileData | null {
 export function setLocalUserProfile(uid: string, profile: UserProfileData): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem(`${STORAGE_KEYS.PROFILES_PREFIX}${uid}`, JSON.stringify(profile));
+}
+
+export function deleteLocalUserProfile(uid: string): void {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(`${STORAGE_KEYS.PROFILES_PREFIX}${uid}`);
+}
+
+export function updateLocalNotificationPreferences(
+  uid: string,
+  preferences: { matchAlerts?: boolean; emailAlerts?: boolean }
+): UserProfileData | null {
+  if (typeof window === 'undefined') return null;
+  const current = getLocalUserProfile(uid);
+  if (!current) return null;
+  const updated: UserProfileData = {
+    ...current,
+    ...preferences,
+    updatedAt: new Date().toISOString(),
+  };
+  setLocalUserProfile(uid, updated);
+  return updated;
 }
 
 // ============================================================================
@@ -209,3 +234,178 @@ export function saveLocalCoverLetter(uid: string, letter: SavedCoverLetter): voi
   }
   localStorage.setItem(`${STORAGE_KEYS.COVER_LETTERS_PREFIX}${uid}`, JSON.stringify(list));
 }
+
+export function updateLocalCoverLetter(
+  uid: string,
+  letterId: string,
+  updates: Partial<SavedCoverLetter>
+): SavedCoverLetter | null {
+  if (typeof window === 'undefined') return null;
+  const list = getLocalCoverLetters(uid);
+  const idx = list.findIndex((l) => l.id === letterId);
+  if (idx < 0) return null;
+  const updated: SavedCoverLetter = {
+    ...list[idx],
+    ...updates,
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  localStorage.setItem(`${STORAGE_KEYS.COVER_LETTERS_PREFIX}${uid}`, JSON.stringify(list));
+  return updated;
+}
+
+export function deleteLocalCoverLetter(uid: string, letterId: string): void {
+  if (typeof window === 'undefined') return;
+  const list = getLocalCoverLetters(uid);
+  const filtered = list.filter((l) => l.id !== letterId);
+  localStorage.setItem(`${STORAGE_KEYS.COVER_LETTERS_PREFIX}${uid}`, JSON.stringify(filtered));
+}
+
+// ============================================================================
+// 6. Skill Gap & Personalized Learning Roadmaps
+// ============================================================================
+
+export function getLocalSkillRoadmaps(uid: string): SavedSkillRoadmap[] {
+  if (typeof window === 'undefined') return [];
+  const raw = localStorage.getItem(`${STORAGE_KEYS.SKILL_ROADMAPS_PREFIX}${uid}`);
+  return safeJsonParse<SavedSkillRoadmap[]>(raw, []);
+}
+
+export function saveLocalSkillRoadmap(uid: string, roadmap: SavedSkillRoadmap): void {
+  if (typeof window === 'undefined') return;
+  const list = getLocalSkillRoadmaps(uid);
+  const idx = list.findIndex((r) => r.id === roadmap.id);
+  if (idx >= 0) {
+    list[idx] = roadmap;
+  } else {
+    list.unshift(roadmap);
+  }
+  localStorage.setItem(`${STORAGE_KEYS.SKILL_ROADMAPS_PREFIX}${uid}`, JSON.stringify(list));
+}
+
+export function updateLocalSkillRoadmap(
+  uid: string,
+  roadmapId: string,
+  updates: Partial<SavedSkillRoadmap>
+): SavedSkillRoadmap | null {
+  if (typeof window === 'undefined') return null;
+  const list = getLocalSkillRoadmaps(uid);
+  const idx = list.findIndex((r) => r.id === roadmapId);
+  if (idx < 0) return null;
+  const updated: SavedSkillRoadmap = {
+    ...list[idx],
+    ...updates,
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  localStorage.setItem(`${STORAGE_KEYS.SKILL_ROADMAPS_PREFIX}${uid}`, JSON.stringify(list));
+  return updated;
+}
+
+export function deleteLocalSkillRoadmap(uid: string, roadmapId: string): void {
+  if (typeof window === 'undefined') return;
+  const list = getLocalSkillRoadmaps(uid);
+  const filtered = list.filter((r) => r.id !== roadmapId);
+  localStorage.setItem(`${STORAGE_KEYS.SKILL_ROADMAPS_PREFIX}${uid}`, JSON.stringify(filtered));
+}
+
+// ============================================================================
+// 7. Job Application Tracker
+// ============================================================================
+
+export function getLocalJobApplications(uid: string): JobApplication[] {
+  if (typeof window === 'undefined') return [];
+  const raw = localStorage.getItem(`${STORAGE_KEYS.APPLICATIONS_PREFIX}${uid}`);
+  return safeJsonParse<JobApplication[]>(raw, []);
+}
+
+export function saveLocalJobApplication(uid: string, app: JobApplication): void {
+  if (typeof window === 'undefined') return;
+  const list = getLocalJobApplications(uid);
+  const existingIdx = list.findIndex((a) => a.id === app.id);
+  if (existingIdx >= 0) {
+    list[existingIdx] = {
+      ...list[existingIdx],
+      ...app,
+      updatedAt: app.updatedAt || new Date().toISOString(),
+    };
+  } else {
+    list.unshift({
+      ...app,
+      createdAt: app.createdAt || new Date().toISOString(),
+      updatedAt: app.updatedAt || new Date().toISOString(),
+    });
+  }
+  localStorage.setItem(`${STORAGE_KEYS.APPLICATIONS_PREFIX}${uid}`, JSON.stringify(list));
+}
+
+export function updateLocalJobApplication(
+  uid: string,
+  appId: string,
+  updates: Partial<JobApplication>
+): JobApplication | null {
+  if (typeof window === 'undefined') return null;
+  const list = getLocalJobApplications(uid);
+  const idx = list.findIndex((a) => a.id === appId);
+  if (idx < 0) return null;
+
+  const updated: JobApplication = {
+    ...list[idx],
+    ...updates,
+    id: appId,
+    userId: list[idx].userId,
+    createdAt: list[idx].createdAt,
+    updatedAt: new Date().toISOString(),
+  };
+
+  list[idx] = updated;
+  localStorage.setItem(`${STORAGE_KEYS.APPLICATIONS_PREFIX}${uid}`, JSON.stringify(list));
+  return updated;
+}
+
+export function deleteLocalJobApplication(uid: string, appId: string): void {
+  if (typeof window === 'undefined') return;
+  const list = getLocalJobApplications(uid);
+  const filtered = list.filter((a) => a.id !== appId);
+  localStorage.setItem(`${STORAGE_KEYS.APPLICATIONS_PREFIX}${uid}`, JSON.stringify(filtered));
+}
+
+// ============================================================================
+// 8. User Account & Resource Purge
+// ============================================================================
+
+/**
+ * Permanently purges all data belonging to a user from local storage:
+ * - Profile document
+ * - Resumes list
+ * - Analyses list
+ * - Job match history
+ * - Saved cover letters
+ * - Saved skill roadmaps
+ * - Saved job applications
+ * - Registered accounts entry (if matches UID)
+ * - Active user session (if active user is this UID)
+ */
+export function clearAllLocalUserData(uid: string): void {
+  if (typeof window === 'undefined') return;
+
+  deleteLocalUserProfile(uid);
+  localStorage.removeItem(`${STORAGE_KEYS.RESUMES_PREFIX}${uid}`);
+  localStorage.removeItem(`${STORAGE_KEYS.ANALYSES_PREFIX}${uid}`);
+  localStorage.removeItem(`${STORAGE_KEYS.JOB_MATCHES_PREFIX}${uid}`);
+  localStorage.removeItem(`${STORAGE_KEYS.COVER_LETTERS_PREFIX}${uid}`);
+  localStorage.removeItem(`${STORAGE_KEYS.SKILL_ROADMAPS_PREFIX}${uid}`);
+  localStorage.removeItem(`${STORAGE_KEYS.APPLICATIONS_PREFIX}${uid}`);
+
+  // Purge from registered local accounts
+  const accounts = getRegisteredLocalAccounts();
+  const filteredAccounts = accounts.filter((a) => a.uid !== uid);
+  localStorage.setItem(STORAGE_KEYS.REGISTERED_ACCOUNTS, JSON.stringify(filteredAccounts));
+
+  // If active user is this user, clear active user
+  const activeUser = getActiveLocalUser();
+  if (activeUser && activeUser.uid === uid) {
+    clearActiveLocalUser();
+  }
+}
+

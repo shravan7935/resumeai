@@ -10,6 +10,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Edit3,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { PageHeader } from '../components/common/PageHeader';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/Card';
@@ -22,7 +25,8 @@ import { useAuth } from '../context/AuthContext';
 import { useAnalysis } from '../context/AnalysisContext';
 import { AnalysisInput, ExtractionStatus } from '../types';
 import { extractResumeText } from '../services/resumeParser';
-import { uploadResume, validateResumeFile } from '../services/resumeService';
+import { uploadResume, updateResume, validateResumeFile } from '../services/resumeService';
+import { saveLocalResume } from '../lib/storage/localStore';
 
 interface UploadedFileInfo {
   rawFile?: File;
@@ -135,6 +139,7 @@ export const AnalyzePage: React.FC = () => {
     currentAnalysis?.jobDescription || ''
   );
   const [isDragging, setIsDragging] = useState(false);
+  const [isEditingText, setIsEditingText] = useState(false);
 
   // If user profile loads later and field was empty, populate defaults seamlessly
   useEffect(() => {
@@ -275,14 +280,37 @@ export const AnalyzePage: React.FC = () => {
     }
   };
 
-  const loadSampleData = () => {
-    const sampleBlob = new Blob([SAMPLE_EXTRACTED_RESUME], { type: 'application/pdf' });
-    const sampleFile = new File([sampleBlob], 'Shravan_Chaudhary_SWE_Resume.pdf', {
-      type: 'application/pdf',
-    });
+  // Sync re-scan / incoming analysis data into component state
+  useEffect(() => {
+    if (currentAnalysis) {
+      if (currentAnalysis.resumeFileName && !file) {
+        setFile({
+          rawFile: currentAnalysis.resumeFile || undefined,
+          name: currentAnalysis.resumeFileName,
+          type: currentAnalysis.resumeFileType || 'PDF Document',
+          size: currentAnalysis.resumeFileSize || '245 KB',
+          sizeBytes: 250000,
+        });
+      }
+      if (currentAnalysis.extractedText && !extractedText) {
+        setExtractedText(currentAnalysis.extractedText);
+        setExtractionStatus('completed');
+      }
+      if (currentAnalysis.targetRole && !targetRole) {
+        setTargetRole(currentAnalysis.targetRole);
+      }
+      if (currentAnalysis.experienceLevel && experienceLevel === 'Fresher') {
+        setExperienceLevel(currentAnalysis.experienceLevel);
+      }
+      if (currentAnalysis.jobDescription && !jobDescription) {
+        setJobDescription(currentAnalysis.jobDescription);
+      }
+    }
+  }, [currentAnalysis]);
 
+  const loadSampleData = () => {
+    // Load pre-parsed sample text directly without fabricating a fake PDF blob
     setFile({
-      rawFile: sampleFile,
       name: 'Shravan_Chaudhary_SWE_Resume.pdf',
       type: 'PDF Document',
       size: '245 KB',
@@ -313,6 +341,9 @@ export const AnalyzePage: React.FC = () => {
   const handleStartAnalysis = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // Prevent duplicate concurrent submissions
+    if (isUploading) return;
+
     if (!file) {
       setFileError('Please upload a PDF or DOCX resume to analyze.');
       toast.error('Missing File', 'Please upload a PDF or DOCX resume to analyze.');
@@ -336,65 +367,95 @@ export const AnalyzePage: React.FC = () => {
 
     setIsUploading(true);
 
-    let savedResumeId: string | undefined;
-    let savedDownloadUrl: string | undefined;
+    let savedResumeId: string | undefined = currentAnalysis?.resumeId;
+    let savedDownloadUrl: string | undefined = currentAnalysis?.downloadUrl;
 
-    // Persist file and metadata to Firebase Storage & Firestore if authenticated
-    if (currentUser) {
-      try {
-        toast.info('Uploading...', 'Uploading your resume...');
+    try {
+      // Persist file and metadata to Firebase Storage & Firestore if authenticated
+      if (currentUser) {
+        if (file.rawFile) {
+          // CASE 1: User uploaded a new real file (PDF or DOCX)
+          try {
+            toast.info('Uploading...', 'Syncing resume to cloud storage...');
 
-        // Ensure we have a valid File object to upload
-        let fileToUpload = file.rawFile;
-        if (!fileToUpload) {
-          const blob = new Blob([extractedText], { type: 'application/pdf' });
-          fileToUpload = new File([blob], file.name || 'resume.pdf', {
-            type: 'application/pdf',
-          });
+            const savedResume = await uploadResume(file.rawFile, {
+              targetRole: targetRole.trim(),
+              experienceLevel,
+              jobDescription: jobDescription.trim() || undefined,
+            });
+
+            savedResumeId = savedResume.id;
+            savedDownloadUrl = savedResume.downloadUrl;
+            toast.success('Upload Successful', 'Resume saved to cloud storage.');
+          } catch (uploadError) {
+            console.warn('[AnalyzePage] Cloud storage upload failed or offline; saving locally and proceeding with analysis:', uploadError);
+            // Non-fatal: create local resume record so analysis proceeds seamlessly!
+            const localResumeId = `local-${Date.now()}`;
+            savedResumeId = localResumeId;
+            saveLocalResume(currentUser.uid, {
+              id: localResumeId,
+              userId: currentUser.uid,
+              fileName: file.name,
+              fileType: file.type,
+              fileSize: file.sizeBytes,
+              storagePath: '',
+              downloadUrl: '',
+              targetRole: targetRole.trim(),
+              experienceLevel,
+              jobDescription: jobDescription.trim(),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            });
+            toast.info(
+              'Cloud Sync Deferred',
+              'Proceeding with AI analysis using local session.'
+            );
+          }
+        } else if (savedResumeId) {
+          // CASE 2: Re-scanning an existing resume record
+          // Never convert extracted text to a fake PDF blob! Preserve the original uploaded file in Storage.
+          // Update the target role and criteria on the existing resume record.
+          try {
+            await updateResume(savedResumeId, {
+              targetRole: targetRole.trim(),
+              experienceLevel,
+              jobDescription: jobDescription.trim() || '',
+            });
+          } catch (updateErr) {
+            console.warn('[AnalyzePage] Resume criteria update note:', updateErr);
+          }
         }
-
-        const savedResume = await uploadResume(fileToUpload, {
-          targetRole: targetRole.trim(),
-          experienceLevel,
-          jobDescription: jobDescription.trim() || undefined,
-        });
-
-        savedResumeId = savedResume.id;
-        savedDownloadUrl = savedResume.downloadUrl;
-        toast.success('Upload Successful', 'Resume uploaded successfully.');
-      } catch (uploadError) {
-        console.error('Failed to persist resume:', uploadError);
-        setIsUploading(false);
-        const errorMsg = 'Unable to upload your resume. Please try again.';
-        setFileError(errorMsg);
-        toast.error('Upload Failed', errorMsg);
-        return;
       }
+
+      const payload: AnalysisInput = {
+        resumeId: savedResumeId,
+        previousAnalysisId: currentAnalysis?.previousAnalysisId,
+        resumeFile: file.rawFile || null,
+        resumeFileName: file.name,
+        resumeFileType: file.type,
+        resumeFileSize: file.size,
+        downloadUrl: savedDownloadUrl,
+        targetRole: targetRole.trim(),
+        experienceLevel: experienceLevel,
+        jobDescription: jobDescription.trim(),
+        extractedText: extractedText.trim(),
+        characterCount: extractedText.trim().length,
+        createdAt: new Date().toISOString(),
+      };
+
+      setCurrentAnalysis(payload);
+
+      navigate('/analyzing', {
+        state: payload,
+      });
+    } catch (err) {
+      console.error('[AnalyzePage] Unexpected error during start analysis:', err);
+      const msg = err instanceof Error ? err.message : 'An unexpected error occurred. Please try again.';
+      setFileError(msg);
+      toast.error('Submission Issue', msg);
+    } finally {
+      setIsUploading(false);
     }
-
-    setIsUploading(false);
-
-    const payload: AnalysisInput = {
-      resumeId: savedResumeId || currentAnalysis?.resumeId,
-      previousAnalysisId: currentAnalysis?.previousAnalysisId,
-      resumeFile: file.rawFile || null,
-      resumeFileName: file.name,
-      resumeFileType: file.type,
-      resumeFileSize: file.size,
-      downloadUrl: savedDownloadUrl,
-      targetRole: targetRole.trim(),
-      experienceLevel: experienceLevel,
-      jobDescription: jobDescription.trim(),
-      extractedText: extractedText.trim(),
-      characterCount: extractedText.trim().length,
-      createdAt: new Date().toISOString(),
-    };
-
-    setCurrentAnalysis(payload);
-
-    navigate('/analyzing', {
-      state: payload,
-    });
   };
 
   return (
@@ -539,6 +600,52 @@ export const AnalyzePage: React.FC = () => {
                     <X className="w-5 h-5" />
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Extracted Resume Text Review & Inline Editor */}
+            {file && extractionStatus === 'completed' && extractedText && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingText(!isEditingText)}
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-slate-100/80 border border-slate-200/80 transition-colors text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2">
+                    <Edit3 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>Review & Edit Extracted Resume Text</span>
+                    <span className="text-[11px] font-normal text-slate-400">
+                      ({extractedText.length} characters)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 text-indigo-600 font-medium">
+                    <span>{isEditingText ? 'Hide Editor' : 'Edit Text'}</span>
+                    {isEditingText ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
+
+                {isEditingText && (
+                  <div className="mt-3 p-3.5 rounded-xl border border-indigo-100 bg-indigo-50/20 space-y-2 animate-in fade-in duration-150">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>Refine or fix any extracted bullet points before scanning:</span>
+                      <span className="font-mono">{extractedText.length} chars</span>
+                    </div>
+                    <Textarea
+                      rows={8}
+                      value={extractedText}
+                      onChange={(e) => setExtractedText(e.target.value)}
+                      placeholder="Extracted resume text..."
+                      className="font-mono text-xs bg-white text-slate-800 leading-relaxed"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Note: Modifying extracted text customizes the content analyzed by the scanner for this evaluation and does not overwrite your original uploaded file.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 

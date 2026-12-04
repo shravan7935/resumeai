@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  updateDoc,
   deleteDoc,
   query,
   where,
@@ -21,6 +22,9 @@ import {
 import {
   saveLocalCoverLetter,
   getLocalCoverLetters,
+  updateLocalCoverLetter,
+  deleteLocalCoverLetter,
+  getActiveLocalUser,
 } from '../lib/storage/localStore';
 
 export class CoverLetterError extends Error {
@@ -147,15 +151,14 @@ export async function saveCoverLetter(
     updatedAt: new Date().toISOString(),
   };
 
-  saveLocalCoverLetter(userId, localLetter);
-
   try {
     await setDoc(letterDocRef, docPayload);
+    saveLocalCoverLetter(userId, localLetter);
+    return localLetter;
   } catch (err) {
-    console.warn('[CoverLetterService] Firestore setDoc deferred to localStore:', err);
+    console.error('[CoverLetterService] Firestore setDoc failed:', err);
+    throw new CoverLetterError('Failed to save cover letter to cloud storage.', 500);
   }
-
-  return localLetter;
 }
 
 /**
@@ -239,13 +242,158 @@ export async function getUserCoverLetters(limitCount: number = 20): Promise<Save
 }
 
 /**
- * Deletes a saved cover letter from Firestore
+ * Retrieves a single saved cover letter by ID, ensuring user ownership.
+ */
+export async function getCoverLetterById(id: string): Promise<SavedCoverLetter | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    const activeLocal = getActiveLocalUser();
+    if (activeLocal) {
+      const locals = getLocalCoverLetters(activeLocal.uid);
+      return locals.find((l) => l.id === id) || null;
+    }
+    return null;
+  }
+
+  try {
+    const letterRef = doc(db, 'coverLetters', id);
+    const snap = await getDoc(letterRef);
+    if (snap.exists()) {
+      const data = snap.data() as SavedCoverLetter;
+      if (data.userId === currentUser.uid) {
+        return {
+          ...data,
+          id: snap.id,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[CoverLetterService] Firestore getCoverLetterById fallback to localStore:', err);
+  }
+
+  const locals = getLocalCoverLetters(currentUser.uid);
+  return locals.find((l) => l.id === id) || null;
+}
+
+/**
+ * Updates an existing cover letter in Firestore and local storage in-place.
+ * Strictly preserves ownership, document ID, and original creation timestamp.
+ */
+export async function updateCoverLetter(
+  id: string,
+  updates: Partial<SavedCoverLetter>
+): Promise<SavedCoverLetter> {
+  const currentUser = auth.currentUser;
+
+  // Check offline local mode
+  if (!currentUser) {
+    const activeLocal = getActiveLocalUser();
+    if (activeLocal) {
+      if (updates.letterBody !== undefined && !updates.letterBody.trim()) {
+        throw new CoverLetterError('Cover letter content cannot be empty.', 400);
+      }
+      const wordCount = updates.letterBody
+        ? updates.letterBody.split(/\s+/).filter(Boolean).length
+        : undefined;
+      const updated = updateLocalCoverLetter(activeLocal.uid, id, {
+        ...updates,
+        ...(wordCount !== undefined ? { wordCount } : {}),
+      });
+      if (updated) return updated;
+    }
+    throw new CoverLetterError('Authentication required to update cover letter.', 401);
+  }
+
+  if (updates.letterBody !== undefined && !updates.letterBody.trim()) {
+    throw new CoverLetterError('Cover letter content cannot be empty.', 400);
+  }
+
+  const userId = currentUser.uid;
+
+  try {
+    const letterRef = doc(db, 'coverLetters', id);
+    const snap = await getDoc(letterRef);
+
+    if (!snap.exists()) {
+      // Check local storage fallback if not in Firestore
+      const locals = getLocalCoverLetters(userId);
+      const existingLocal = locals.find((l) => l.id === id);
+      if (existingLocal) {
+        const trimmedBody =
+          updates.letterBody !== undefined ? updates.letterBody.trim() : existingLocal.letterBody;
+        const wordCount = trimmedBody.split(/\s+/).filter(Boolean).length;
+        const updatedLocal = updateLocalCoverLetter(userId, id, {
+          ...updates,
+          letterBody: trimmedBody,
+          wordCount,
+        });
+        if (updatedLocal) return updatedLocal;
+      }
+      throw new CoverLetterError('Cover letter record not found.', 404);
+    }
+
+    const currentData = snap.data() as SavedCoverLetter;
+    if (currentData.userId && currentData.userId !== userId) {
+      throw new CoverLetterError('Unauthorized: You do not have permission to edit this cover letter.', 403);
+    }
+
+    const trimmedBody =
+      updates.letterBody !== undefined ? updates.letterBody.trim() : currentData.letterBody;
+    const wordCount = trimmedBody.split(/\s+/).filter(Boolean).length;
+
+    // Build payload ensuring immutable identity keys are preserved
+    const firestoreUpdates: Record<string, unknown> = {
+      ...updates,
+      letterBody: trimmedBody,
+      wordCount,
+      updatedAt: serverTimestamp(),
+    };
+    delete firestoreUpdates.id;
+    delete firestoreUpdates.userId;
+    delete firestoreUpdates.createdAt;
+
+    await updateDoc(letterRef, firestoreUpdates);
+
+    const mergedUpdated: SavedCoverLetter = {
+      ...currentData,
+      ...updates,
+      id,
+      letterBody: trimmedBody,
+      wordCount,
+      updatedAt: new Date().toISOString(),
+    };
+
+    saveLocalCoverLetter(userId, mergedUpdated);
+    return mergedUpdated;
+  } catch (err: unknown) {
+    if (err instanceof CoverLetterError) {
+      throw err;
+    }
+
+    console.error('[CoverLetterService] Firestore updateDoc failed:', err);
+    throw new CoverLetterError(
+      'Failed to persist cover letter updates to cloud storage. Please check your connection.',
+      500
+    );
+  }
+}
+
+/**
+ * Deletes a saved cover letter from Firestore and local storage
  */
 export async function deleteCoverLetter(id: string): Promise<void> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
+    const activeLocal = getActiveLocalUser();
+    if (activeLocal) {
+      deleteLocalCoverLetter(activeLocal.uid, id);
+      return;
+    }
     throw new CoverLetterError('Authentication required to delete cover letter.', 401);
   }
+
+  // Purge from local cache immediately
+  deleteLocalCoverLetter(currentUser.uid, id);
 
   try {
     const letterRef = doc(db, 'coverLetters', id);

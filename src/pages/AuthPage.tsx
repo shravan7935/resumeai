@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   Mail,
   Lock,
   Eye,
   EyeOff,
   User,
+  Info,
 } from 'lucide-react';
 import { resetPassword, formatAuthError } from '../services/authService';
 import { useAuth } from '../context/AuthContext';
@@ -104,7 +105,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
         await signUp(name, email, password);
         toast.success('Account Created', 'Welcome to ResumeAI! Your account is ready.');
       } else {
-        await signIn(email, password);
+        await signIn(email, password, rememberMe);
         toast.success('Welcome Back!', 'Signed in to your ResumeAI dashboard.');
       }
       const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
@@ -159,8 +160,33 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
 
   const handleTabChange = (signUpMode: boolean) => {
     setIsSignUp(signUpMode);
-    navigate(signUpMode ? '/signup' : '/login', { replace: true });
+    navigate(signUpMode ? '/signup' : '/login', { replace: true, state: location.state });
   };
+
+  const redirectPath = (location.state as { from?: { pathname: string } })?.from?.pathname;
+  const getAuthContextMessage = (): string | null => {
+    if (!redirectPath || redirectPath === '/') return null;
+    if (redirectPath.startsWith('/analyze')) {
+      return 'Sign in or create a free account to upload your resume and run personalized AI ATS analysis.';
+    }
+    if (redirectPath.startsWith('/job-match')) {
+      return 'Sign in or create an account to match your saved resumes against target job descriptions.';
+    }
+    if (redirectPath.startsWith('/dashboard')) {
+      return 'Sign in to access your personal ResumeAI dashboard and saved analysis history.';
+    }
+    if (redirectPath.startsWith('/skill-gap')) {
+      return 'Sign in to generate and save personalized skill gap learning roadmaps.';
+    }
+    if (redirectPath.startsWith('/applications') || redirectPath.startsWith('/tracker')) {
+      return 'Sign in to manage your private job application tracker.';
+    }
+    if (redirectPath.startsWith('/settings')) {
+      return 'Sign in to view and manage your account settings.';
+    }
+    return 'Please sign in or create a free account to access this feature.';
+  };
+  const authContextMessage = getAuthContextMessage();
 
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-8 bg-slate-50/50">
@@ -198,6 +224,22 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
             Create Account
           </button>
         </div>
+
+        {/* Contextual Redirect Prompt */}
+        {authContextMessage && (
+          <div className="rounded-xl bg-indigo-50/80 border border-indigo-200/80 p-3 flex items-start gap-2.5 text-xs text-slate-700">
+            <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="leading-relaxed">{authContextMessage}</p>
+              <Link
+                to="/demo"
+                className="inline-block font-semibold text-[#3e3ce8] hover:underline"
+              >
+                Or explore the interactive demo without signing in →
+              </Link>
+            </div>
+          </div>
+        )}
 
         {/* Heading & Subtitle */}
         <div className="space-y-1">

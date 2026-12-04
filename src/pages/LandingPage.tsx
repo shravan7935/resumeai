@@ -16,8 +16,13 @@ import { Button } from '../components/ui/Button';
 import { Card, CardContent } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { ProgressBar } from '../components/ui/ProgressBar';
+import { useAuth } from '../context/AuthContext';
 
 export const LandingPage: React.FC = () => {
+  const { isAuthenticated } = useAuth();
+  const analyzeTarget = isAuthenticated ? '/analyze' : '/demo/analysis';
+  const demoTarget = '/demo';
+
   return (
     <div className="space-y-20 pb-20 overflow-hidden">
       {/* Hero Section */}
@@ -38,12 +43,12 @@ export const LandingPage: React.FC = () => {
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5 pt-2">
-            <Link to="/analyze">
+            <Link to={analyzeTarget}>
               <Button size="lg" rightIcon={<ArrowRight className="w-4 h-4" />}>
                 Analyze Resume Free
               </Button>
             </Link>
-            <Link to="/dashboard">
+            <Link to={demoTarget}>
               <Button variant="outline" size="lg">
                 Explore Demo Dashboard
               </Button>
@@ -128,7 +133,7 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* Features Grid */}
-      <section id="features" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
+      <section id="features" className="scroll-mt-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
         <div className="text-center max-w-2xl mx-auto space-y-3 mb-12">
           <h2 className="text-xs font-bold uppercase tracking-wider text-indigo-600">
             Core Capabilities
@@ -175,7 +180,7 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* How it works */}
-      <section id="how-it-works" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
+      <section id="how-it-works" className="scroll-mt-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
         <div className="bg-slate-900 rounded-3xl p-8 sm:p-12 text-white">
           <div className="text-center max-w-2xl mx-auto space-y-3 mb-12">
             <span className="text-xs font-bold uppercase tracking-wider text-indigo-400">
@@ -230,7 +235,7 @@ export const LandingPage: React.FC = () => {
             Get instant feedback on your resume structure, keyword gaps, and ATS readability.
           </p>
           <div className="pt-2">
-            <Link to="/analyze">
+            <Link to={analyzeTarget}>
               <Button size="lg">Start Analyzing Now</Button>
             </Link>
           </div>

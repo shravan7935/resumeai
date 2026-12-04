@@ -72,8 +72,14 @@ export function formatAuthError(error: unknown): string {
     case 'auth/api-key-not-valid':
     case 'auth/invalid-api-key':
       return 'Invalid Firebase API key. Please check your configuration.';
+    case 'auth/provider-already-linked':
+      return 'This sign-in provider is already linked to your account.';
+    case 'auth/credential-already-in-use':
+      return 'This account or credential is already linked to another ResumeAI user.';
+    case 'auth/no-such-provider':
+      return 'This sign-in method is not linked to your account.';
     case 'auth/requires-recent-login':
-      return 'Your session has expired. Please sign in again.';
+      return 'Security check: Your login session has expired. Please sign out, log back in, and try again.';
     default: {
       if (err.message && typeof err.message === 'string') {
         const cleaned = err.message

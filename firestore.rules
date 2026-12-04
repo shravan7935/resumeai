@@ -22,12 +22,12 @@ service cloud.firestore {
       return request.resource.data.userId == resource.data.userId;
     }
 
-    // Users collection: users can only read, create, and update their own document
+    // Users collection: users can only read, create, update, and delete their own document
     match /users/{userId} {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId);
       allow update: if isOwner(userId);
-      allow delete: if false;
+      allow delete: if isOwner(userId);
     }
 
     // Resumes collection: users can only manage their own resumes
@@ -74,6 +74,59 @@ service cloud.firestore {
                     && request.resource.data.suggestedAction == resource.data.suggestedAction
                     && request.resource.data.priority == resource.data.priority
                     && (request.resource.data.status == 'completed' || request.resource.data.status == 'not_started');
+      allow delete: if isDocOwner();
+    }
+
+    // SkillRoadmaps collection: users can only manage their own skill roadmaps
+    match /skillRoadmaps/{roadmapId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // JobApplications collection: users can only manage their own job applications
+    match /jobApplications/{applicationId} {
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow read: if isDocOwner();
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    // Backend persistent state collections (strictly user-scoped)
+    match /rateLimits/{userId} {
+      allow read, create, update, delete: if isOwner(userId);
+    }
+
+    match /operationLocks/{lockId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    match /analysisCache/{cacheId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    match /notificationJobs/{jobId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow update: if isDocOwner() && isUserIdImmutable();
+      allow delete: if isDocOwner();
+    }
+
+    match /notificationDeliveries/{deliveryId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && request.resource.data.userId is string;
+      allow update: if isDocOwner() && isUserIdImmutable();
       allow delete: if isDocOwner();
     }
 

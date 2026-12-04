@@ -9,24 +9,41 @@ import {
   signInWithEmail,
   signInWithGoogle as authSignInWithGoogle,
   signOutUser,
+  getUserAuthProviders,
+  changeUserPassword as authChangePassword,
+  deleteUserAccount as authDeleteAccount,
+  linkGoogleAccount,
+  linkPasswordAccount,
+  unlinkAuthProvider,
 } from '../services/authService';
 import {
   ensureUserProfile,
   getUserProfile,
   updateUserProfile as updateFirestoreProfile,
+  updateNotificationPreferences as updateFirestoreNotifications,
 } from '../services/userService';
-import { UserProfileData } from '../types';
+import { UserProfileData, UserAuthProvidersInfo, DeleteAccountOptions } from '../types';
 
 export interface AuthContextType {
   currentUser: FirebaseUser | null;
   userProfile: UserProfileData | null;
   isAuthenticated: boolean;
   loading: boolean;
+  authProviders: UserAuthProvidersInfo;
   signUp: (name: string, email: string, pass: string) => Promise<void>;
-  signIn: (email: string, pass: string) => Promise<void>;
+  signIn: (email: string, pass: string, rememberMe?: boolean) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
+  linkGoogle: () => Promise<void>;
+  linkPassword: (password: string) => Promise<void>;
+  unlinkProvider: (providerId: 'google.com' | 'password') => Promise<void>;
   updateProfileData: (updates: Partial<UserProfileData>) => Promise<void>;
+  updateNotificationSettings: (preferences: {
+    matchAlerts?: boolean;
+    emailAlerts?: boolean;
+  }) => Promise<{ persistedToCloud: boolean }>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  deleteAccount: (options?: DeleteAccountOptions) => Promise<void>;
   reloadUserProfile: () => Promise<void>;
   getUserInitials: () => string;
 }
@@ -101,8 +118,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUserProfile(profile);
   }, []);
 
-  const signIn = useCallback(async (email: string, pass: string) => {
-    const { user, profile } = await signInWithEmail(email, pass);
+  const signIn = useCallback(async (email: string, pass: string, rememberMe: boolean = true) => {
+    const { user, profile } = await signInWithEmail(email, pass, rememberMe);
     setCurrentUser(user);
     setUserProfile(profile);
   }, []);
@@ -119,11 +136,59 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUserProfile(null);
   }, []);
 
-  const updateProfileData = useCallback(async (updates: Partial<UserProfileData>) => {
-    if (!currentUser) throw new Error('No user is currently authenticated.');
-    await updateFirestoreProfile(updates);
-    setUserProfile((prev) => (prev ? { ...prev, ...updates } : null));
-  }, [currentUser]);
+  const updateProfileData = useCallback(
+    async (updates: Partial<UserProfileData>) => {
+      if (!currentUser) throw new Error('No user is currently authenticated.');
+      await updateFirestoreProfile(updates);
+      setUserProfile((prev) => (prev ? { ...prev, ...updates } : null));
+    },
+    [currentUser]
+  );
+
+  const updateNotificationSettings = useCallback(
+    async (preferences: { matchAlerts?: boolean; emailAlerts?: boolean }) => {
+      const result = await updateFirestoreNotifications(preferences);
+      setUserProfile((prev) => (prev ? { ...prev, ...preferences } : null));
+      return result;
+    },
+    []
+  );
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      await authChangePassword(currentPassword, newPassword);
+    },
+    []
+  );
+
+  const deleteAccount = useCallback(
+    async (options?: DeleteAccountOptions) => {
+      await authDeleteAccount(options);
+      setCurrentUser(null);
+      setUserProfile(null);
+    },
+    []
+  );
+
+  const linkGoogle = useCallback(async () => {
+    const { user, profile } = await linkGoogleAccount();
+    setCurrentUser(user);
+    setUserProfile(profile);
+  }, []);
+
+  const linkPassword = useCallback(async (password: string) => {
+    const { user, profile } = await linkPasswordAccount(password);
+    setCurrentUser(user);
+    setUserProfile(profile);
+  }, []);
+
+  const unlinkProvider = useCallback(async (providerId: 'google.com' | 'password') => {
+    const { user, profile } = await unlinkAuthProvider(providerId);
+    setCurrentUser(user);
+    setUserProfile(profile);
+  }, []);
+
+  const authProviders = useMemo(() => getUserAuthProviders(), [currentUser]);
 
   const getUserInitials = useCallback((): string => {
     const name = userProfile?.displayName || currentUser?.displayName || currentUser?.email || 'U';
@@ -140,11 +205,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       userProfile,
       isAuthenticated: Boolean(currentUser),
       loading,
+      authProviders,
       signUp,
       signIn,
       signInWithGoogle: signInWithGoogleHandler,
       signOut: signOutHandler,
+      linkGoogle,
+      linkPassword,
+      unlinkProvider,
       updateProfileData,
+      updateNotificationSettings,
+      changePassword,
+      deleteAccount,
       reloadUserProfile,
       getUserInitials,
     }),
@@ -152,11 +224,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       currentUser,
       userProfile,
       loading,
+      authProviders,
       signUp,
       signIn,
       signInWithGoogleHandler,
       signOutHandler,
+      linkGoogle,
+      linkPassword,
+      unlinkProvider,
       updateProfileData,
+      updateNotificationSettings,
+      changePassword,
+      deleteAccount,
       reloadUserProfile,
       getUserInitials,
     ]

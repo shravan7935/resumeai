@@ -1,16 +1,19 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import mammoth from 'mammoth';
 import { ExtractionResult } from '../types';
 
-// Configure PDF.js worker
-if (typeof window !== 'undefined') {
-  // Use reliable CDN worker matched to pdfjs version or standard unpkg fallback
-  try {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version || '4.10.38'}/pdf.worker.min.mjs`;
-  } catch {
-    // Fallback if version lookup fails
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+let pdfWorkerConfigured = false;
+
+async function getPdfJs() {
+  const pdfjsLib = await import('pdfjs-dist');
+  if (typeof window !== 'undefined' && !pdfWorkerConfigured) {
+    pdfWorkerConfigured = true;
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version || '4.10.38'}/pdf.worker.min.mjs`;
+    } catch {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+    }
   }
+  return pdfjsLib;
 }
 
 /**
@@ -48,6 +51,7 @@ export function cleanExtractedText(rawText: string): string {
  */
 export async function extractPdfText(file: File): Promise<ExtractionResult> {
   try {
+    const pdfjsLib = await getPdfJs();
     const arrayBuffer = await file.arrayBuffer();
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(arrayBuffer),
@@ -136,6 +140,8 @@ export async function extractPdfText(file: File): Promise<ExtractionResult> {
  */
 export async function extractDocxText(file: File): Promise<ExtractionResult> {
   try {
+    const mammothModule = await import('mammoth');
+    const mammoth = (mammothModule as any).default || mammothModule;
     const arrayBuffer = await file.arrayBuffer();
     const result = await mammoth.extractRawText({ arrayBuffer });
     const rawText = result.value || '';

@@ -4,6 +4,7 @@ export interface NavItem {
   iconName: string;
   badge?: string;
   isExternal?: boolean;
+  activeMatchPrefixes?: string[];
 }
 
 export interface NavSection {
@@ -32,8 +33,22 @@ export interface UserProfileData {
   targetRole?: string;
   experienceLevel?: string;
   university?: string;
+  matchAlerts?: boolean;
+  emailAlerts?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface UserAuthProvidersInfo {
+  isPasswordUser: boolean;
+  isGoogleUser: boolean;
+  email: string | null;
+  linkedProviders: string[];
+  providerCount: number;
+}
+
+export interface DeleteAccountOptions {
+  currentPassword?: string;
 }
 
 export type AnalysisStatus = 'pending' | 'processing' | 'completed' | 'failed';
@@ -409,5 +424,175 @@ export interface SavedCoverLetter {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+// ============================================================================
+// Skill Gap Analysis & Personalized Learning Roadmap Types
+// ============================================================================
+
+export type SkillMatchCategory = 'matched' | 'partially_matched' | 'missing';
+export type RoadmapItemPriority = 'High' | 'Medium' | 'Low';
+export type RoadmapItemStatus = 'not_started' | 'in_progress' | 'completed';
+
+export interface SkillGapItem {
+  skill: string;
+  status: SkillMatchCategory;
+  importance: RoadmapItemPriority;
+  category?: string;
+  whyItMatters: string;
+  resumeEvidence?: string;
+  suggestedAction: string;
+}
+
+export interface RoadmapResource {
+  title: string;
+  type: 'Documentation' | 'Free Course' | 'Tutorial' | 'Practice' | 'Project Guide';
+  url?: string;
+  description: string;
+}
+
+export interface RoadmapItem {
+  id: string;
+  skill: string;
+  priority: RoadmapItemPriority;
+  estimatedDuration: string;
+  keyObjectives: string[];
+  practicalExercises: string[];
+  projectTask: string;
+  completionCriteria: string;
+  resources: RoadmapResource[];
+  status: RoadmapItemStatus;
+}
+
+export interface RoadmapStage {
+  stageNumber: number;
+  title: string;
+  description: string;
+  estimatedDuration: string;
+  items: RoadmapItem[];
+}
+
+export interface SkillReadinessSummary {
+  totalIdentifiedSkills: number;
+  matchedSkillsCount: number;
+  partialSkillsCount: number;
+  missingSkillsCount: number;
+  readinessScore: number; // 0 - 100 derived via documented formula
+  readinessLevel: 'Strong Match' | 'Good Match' | 'Developing' | 'Foundational' | string;
+  calculationFormula: string;
+  summaryText: string;
+  highPriorityGaps: string[];
+}
+
+export interface SkillGapRequest {
+  resumeId: string;
+  resumeFileName?: string;
+  targetRole: string;
+  jobDescription?: string;
+  resumeText: string;
+}
+
+export interface SkillGapResult {
+  resumeId: string;
+  resumeFileName?: string;
+  targetRole: string;
+  jobDescriptionProvided: boolean;
+  jobDescription?: string;
+  readiness: SkillReadinessSummary;
+  matchedSkills: SkillGapItem[];
+  partiallyMatchedSkills: SkillGapItem[];
+  missingSkills: SkillGapItem[];
+  roadmapStages: RoadmapStage[];
+}
+
+export interface SavedSkillRoadmap {
+  id?: string;
+  userId?: string;
+  resumeId: string;
+  resumeFileName?: string;
+  targetRole: string;
+  jobDescription?: string;
+  jobDescriptionProvided: boolean;
+  readiness: SkillReadinessSummary;
+  matchedSkills: SkillGapItem[];
+  partiallyMatchedSkills: SkillGapItem[];
+  missingSkills: SkillGapItem[];
+  roadmapStages: RoadmapStage[];
+  completedItemIds: string[];
+  progressPercentage: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// ============================================================================
+// Job Application Tracker Types
+// ============================================================================
+
+export type JobApplicationStatus =
+  | 'interested'
+  | 'applied'
+  | 'assessment'
+  | 'interview'
+  | 'offer'
+  | 'rejected'
+  | 'withdrawn';
+
+export type WorkArrangement = 'remote' | 'hybrid' | 'onsite';
+
+export interface JobApplication {
+  id: string;
+  userId: string;
+  company: string;
+  jobTitle: string;
+  status: JobApplicationStatus;
+  jobUrl?: string;
+  location?: string;
+  workArrangement?: WorkArrangement;
+  dateApplied?: string; // YYYY-MM-DD
+  salaryRange?: string;
+  jobDescription?: string;
+  notes?: string;
+  followUpDate?: string; // YYYY-MM-DD
+  interviewDate?: string; // YYYY-MM-DDTHH:mm or ISO
+  contactName?: string;
+  contactEmail?: string;
+  resumeId?: string;
+  resumeFileName?: string;
+  coverLetterId?: string;
+  coverLetterTitle?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type JobApplicationCreateInput = Omit<JobApplication, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
+
+export type JobApplicationUpdateInput = Partial<JobApplicationCreateInput>;
+
+export interface JobApplicationStats {
+  total: number;
+  applied: number;
+  inProgress: number; // Assessment + Interview
+  interview: number;
+  offer: number;
+  rejected: number;
+  interested: number;
+  withdrawn: number;
+}
+
+export type JobApplicationSortOption =
+  | 'updated_desc'
+  | 'applied_desc'
+  | 'applied_asc'
+  | 'company_asc'
+  | 'interview_soonest';
+
+export interface JobApplicationFilterOptions {
+  status?: JobApplicationStatus | 'all';
+  workArrangement?: WorkArrangement | 'all';
+  timeline?: 'all' | 'upcoming_interview' | 'upcoming_followup';
+  searchQuery?: string;
+  sortBy?: JobApplicationSortOption;
+}
+
+
 
 

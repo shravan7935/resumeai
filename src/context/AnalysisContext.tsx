@@ -36,6 +36,7 @@ export const AnalysisProvider: React.FC<{ children: ReactNode }> = ({ children }
   const clearAnalysis = () => {
     setCurrentAnalysis(null);
     setAnalysisResult(null);
+    setResultsHistory({});
   };
 
   return (

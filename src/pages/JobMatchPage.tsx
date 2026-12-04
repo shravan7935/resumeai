@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Briefcase,
@@ -20,6 +20,7 @@ import {
   AlertTriangle,
   UploadCloud,
   Mail,
+  RotateCcw,
 } from 'lucide-react';
 import { PageHeader } from '../components/common/PageHeader';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/Card';
@@ -33,8 +34,11 @@ import { useToast } from '../hooks/useToast';
 import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../lib/utils';
 import { Resume, JobMatchResult, SavedCoverLetter } from '../types';
-import { getUserResumes } from '../services/resumeService';
-import { extractResumeTextFromUrl } from '../services/resumeParser';
+import {
+  getUserResumes,
+  resolveResumeText,
+  ResumeAccessError,
+} from '../services/resumeService';
 import {
   matchJobWithGemini,
   createJobMatch,
@@ -43,18 +47,23 @@ import {
   deleteJobMatch,
   JobMatchError,
 } from '../services/jobMatchService';
+import { getLocalJobMatches } from '../lib/storage/localStore';
 import { CoverLetterGeneratorModal } from '../components/coverLetter/CoverLetterGeneratorModal';
 import { SavedCoverLettersList } from '../components/coverLetter/SavedCoverLettersList';
 
 export const JobMatchPage: React.FC = () => {
   const { id: urlMatchId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { currentUser } = useAuth();
+  const { currentUser, loading: isAuthLoading } = useAuth();
   const { toast } = useToast();
 
   // State: Resumes and Past Matches
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [savedMatches, setSavedMatches] = useState<JobMatchResult[]>([]);
+  const [resumeLoadStatus, setResumeLoadStatus] = useState<'loading' | 'success' | 'empty' | 'error'>('loading');
+  const [resumeFetchError, setResumeFetchError] = useState<string | null>(null);
+  const [isRetryingResumes, setIsRetryingResumes] = useState<boolean>(false);
+  const [isLoadingMatches, setIsLoadingMatches] = useState<boolean>(true);
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
 
   // State: Form Inputs
@@ -90,61 +99,135 @@ export const JobMatchPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'matches' | 'coverLetters'>('matches');
   const [coverLetterRefreshKey, setCoverLetterRefreshKey] = useState<number>(0);
 
-  // 1. Fetch user's resumes and past job matches
-  useEffect(() => {
-    let isMounted = true;
+  const currentUid = currentUser?.uid;
 
-    async function loadInitialData() {
-      if (!currentUser) {
-        setIsLoadingData(false);
+  // 1. Decoupled Data Loader with Timeout & Resilient Recovery
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
+      // If Firebase Auth is still resolving, hold loading state
+      if (isAuthLoading) {
+        setResumeLoadStatus('loading');
+        setIsLoadingData(true);
+        setIsLoadingMatches(true);
         return;
       }
 
+      // If user is not authenticated, gracefully transition to empty
+      if (!currentUid) {
+        setResumes([]);
+        setSavedMatches([]);
+        setSelectedResumeId('');
+        setModalResumeId('');
+        setResumeLoadStatus('empty');
+        setResumeFetchError(null);
+        setIsLoadingData(false);
+        setIsLoadingMatches(false);
+        return;
+      }
+
+      setResumeLoadStatus('loading');
       setIsLoadingData(true);
+      setIsLoadingMatches(true);
+      setResumeFetchError(null);
+
       try {
-        const [fetchedResumes, fetchedMatches] = await Promise.all([
-          getUserResumes(false),
-          getUserJobMatches(),
+        // Fetch candidate resumes and optional past matches in parallel without letting
+        // match query failure block resume selection cards
+        const [resumesResult, matchesResult] = await Promise.allSettled([
+          getUserResumes(false, {
+            userId: currentUid,
+            timeoutMs: 3500,
+            forceRefresh,
+            throwOnError: true,
+          }),
+          getUserJobMatches(20, { timeoutMs: 3500 }),
         ]);
 
-        if (!isMounted) return;
+        // Process required candidate resumes
+        if (resumesResult.status === 'fulfilled') {
+          const fetchedResumes = resumesResult.value;
+          setResumes(fetchedResumes);
+          setResumeFetchError(null);
 
-        setResumes(fetchedResumes);
-        setSavedMatches(fetchedMatches);
-
-        if (fetchedResumes.length > 0) {
-          setSelectedResumeId((prev) => prev || fetchedResumes[0].id);
-          setModalResumeId((prev) => prev || fetchedResumes[0].id);
-          setJobTitle((prev) => prev || fetchedResumes[0].targetRole || '');
+          if (fetchedResumes.length > 0) {
+            setResumeLoadStatus('success');
+            setSelectedResumeId((prev) =>
+              fetchedResumes.some((r) => r.id === prev) ? prev : fetchedResumes[0].id
+            );
+            setModalResumeId((prev) =>
+              fetchedResumes.some((r) => r.id === prev) ? prev : fetchedResumes[0].id
+            );
+            setJobTitle((prev) => prev || fetchedResumes[0].targetRole || '');
+          } else {
+            setResumeLoadStatus('empty');
+            setSelectedResumeId('');
+            setModalResumeId('');
+          }
+        } else {
+          const errMsg =
+            resumesResult.reason instanceof Error
+              ? resumesResult.reason.message
+              : 'Failed to load stored resumes. Please check your connection and retry.';
+          setResumeFetchError(errMsg);
+          setResumeLoadStatus('error');
         }
 
-        // If URL contains a match ID, load that specific match
-        if (urlMatchId) {
-          const matchFromList = fetchedMatches.find((m) => m.id === urlMatchId);
-          if (matchFromList) {
-            setActiveMatch(matchFromList);
-          } else {
-            const specificMatch = await getJobMatch(urlMatchId);
-            if (isMounted && specificMatch) {
-              setActiveMatch(specificMatch);
+        // Process optional saved matches
+        if (matchesResult.status === 'fulfilled') {
+          const fetchedMatches = matchesResult.value;
+          setSavedMatches(fetchedMatches);
+
+          // If URL contains a match ID, load that specific match
+          if (urlMatchId) {
+            const matchFromList = fetchedMatches.find((m) => m.id === urlMatchId);
+            if (matchFromList) {
+              setActiveMatch(matchFromList);
+            } else {
+              try {
+                const specificMatch = await getJobMatch(urlMatchId);
+                if (specificMatch) {
+                  setActiveMatch(specificMatch);
+                }
+              } catch (matchErr) {
+                console.warn('Could not load specific URL match:', matchErr);
+              }
             }
           }
+        } else {
+          console.warn('Past job matches fetch failed (optional data source):', matchesResult.reason);
+          setSavedMatches(getLocalJobMatches(currentUid));
         }
       } catch (err) {
-        console.error('Failed to load user data:', err);
+        console.error('Unexpected error in loadData:', err);
+        setResumeFetchError(
+          err instanceof Error ? err.message : 'An unexpected error occurred while loading resumes.'
+        );
+        setResumeLoadStatus('error');
       } finally {
-        if (isMounted) {
-          setIsLoadingData(false);
-        }
+        setIsLoadingData(false);
+        setIsLoadingMatches(false);
+        setIsRetryingResumes(false);
       }
-    }
+    },
+    [currentUid, isAuthLoading, urlMatchId]
+  );
 
-    loadInitialData();
+  // Trigger initial fetch when auth settles or active user changes
+  useEffect(() => {
+    // When switching accounts, clear state of prior user
+    setSelectedResumeId('');
+    setModalResumeId('');
+    setActiveMatch(null);
 
-    return () => {
-      isMounted = false;
-    };
-  }, [currentUser, urlMatchId]);
+    loadData();
+  }, [currentUid, isAuthLoading, urlMatchId, loadData]);
+
+  // Actionable retry handler preventing overlapping requests
+  const handleRetryResumes = async () => {
+    if (isRetryingResumes) return;
+    setIsRetryingResumes(true);
+    await loadData(true);
+  };
 
   // Handle selected resume change
   const handleResumeSelect = (resumeId: string) => {
@@ -197,21 +280,14 @@ export const JobMatchPage: React.FC = () => {
     setIsAnalyzing(true);
 
     try {
-      // 1. Retrieve resume text
-      let resumeText = '';
-      if (selectedResume.downloadUrl) {
-        const textResult = await extractResumeTextFromUrl(
-          selectedResume.downloadUrl,
-          selectedResume.fileName
-        );
-        if (textResult.success && textResult.text) {
-          resumeText = textResult.text;
-        }
-      }
+      // 1. Retrieve genuine resume text
+      const resumeText = await resolveResumeText(selectedResume);
 
       if (!resumeText || resumeText.length < 20) {
-        // Fallback placeholder text if download/parse was empty
-        resumeText = `Resume for ${selectedResume.targetRole || 'Professional'}. File: ${selectedResume.fileName}`;
+        throw new ResumeAccessError(
+          'The resume does not contain enough readable text (minimum 20 characters required).',
+          'INSUFFICIENT_TEXT'
+        );
       }
 
       // 2. Call server-side Gemini endpoint
@@ -255,10 +331,14 @@ export const JobMatchPage: React.FC = () => {
       );
     } catch (err: unknown) {
       console.error('Job match execution error:', err);
-      const errorMessage =
-        err instanceof JobMatchError
-          ? err.message
-          : 'Unable to analyze this job right now. Please try again.';
+      let errorMessage = 'Unable to analyze this job right now. Please try again.';
+      if (err instanceof ResumeAccessError) {
+        errorMessage = err.message;
+      } else if (err instanceof JobMatchError) {
+        errorMessage = err.message;
+      } else if (err instanceof Error) {
+        errorMessage = err.message;
+      }
       setValidationError(errorMessage);
       toast.error('Analysis Failed', errorMessage);
     } finally {
@@ -878,8 +958,41 @@ export const JobMatchPage: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
                   1. Select Candidate Resume
                 </label>
-                {isLoadingData ? (
+                {resumeLoadStatus === 'loading' ? (
                   <LoadingIndicator size="sm" text="Loading stored resumes..." />
+                ) : resumeLoadStatus === 'error' ? (
+                  <div className="p-4 border border-rose-200 bg-rose-50/70 rounded-xl space-y-3">
+                    <div className="flex items-start gap-2.5 text-xs text-rose-700">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-semibold text-rose-800">Unable to load stored resumes</p>
+                        <p className="text-slate-600 leading-relaxed">
+                          {resumeFetchError || 'A network error occurred while retrieving your resumes.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleRetryResumes}
+                        disabled={isRetryingResumes}
+                        className="text-xs border-rose-300 hover:bg-rose-100 text-rose-800"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isRetryingResumes ? 'animate-spin' : ''}`} />
+                        {isRetryingResumes ? 'Retrying...' : 'Retry'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => navigate('/analyze')}
+                        className="text-xs text-slate-600 hover:text-slate-900"
+                      >
+                        <UploadCloud className="w-3.5 h-3.5 mr-1.5" />
+                        Upload New Resume
+                      </Button>
+                    </div>
+                  </div>
                 ) : resumes.length === 0 ? (
                   <div className="p-4 border-2 border-dashed border-slate-200 rounded-xl text-center space-y-2 bg-slate-50/50">
                     <p className="text-xs text-slate-600">
@@ -984,14 +1097,17 @@ export const JobMatchPage: React.FC = () => {
                   size="lg"
                   rightIcon={<Sparkles className="w-4 h-4" />}
                   onClick={() => handleRunMatch(selectedResumeId, jobTitle, jobDescription)}
+                  isLoading={isAnalyzing}
                   disabled={
                     isAnalyzing ||
+                    resumeLoadStatus !== 'success' ||
                     resumes.length === 0 ||
+                    !selectedResumeId ||
                     !jobDescription.trim() ||
                     jobDescription.length > 10000
                   }
                 >
-                  Run Compatibility Diagnostics
+                  {isAnalyzing ? 'Analyzing Job Compatibility...' : 'Run Compatibility Diagnostics'}
                 </Button>
               </div>
             </div>
@@ -1066,7 +1182,7 @@ export const JobMatchPage: React.FC = () => {
                 </div>
 
             {/* List / Grid of Saved Job Matches */}
-            {isLoadingData ? (
+            {isLoadingMatches ? (
               <div className="py-12 text-center">
                 <LoadingIndicator size="md" text="Loading match reports..." />
               </div>
@@ -1242,6 +1358,7 @@ export const JobMatchPage: React.FC = () => {
               onClick={() =>
                 handleRunMatch(modalResumeId, modalJobTitle, modalJobDesc)
               }
+              isLoading={isAnalyzing}
               disabled={
                 isAnalyzing ||
                 !modalResumeId ||
@@ -1250,7 +1367,7 @@ export const JobMatchPage: React.FC = () => {
               }
               rightIcon={<Sparkles className="w-4 h-4" />}
             >
-              Run Match Diagnostics
+              {isAnalyzing ? 'Analyzing...' : 'Run Match Diagnostics'}
             </Button>
           </>
         }
@@ -1261,8 +1378,21 @@ export const JobMatchPage: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-700">
               Select Resume
             </label>
-            {resumes.length === 0 ? (
-              <p className="text-xs text-rose-600">
+            {resumeLoadStatus === 'loading' ? (
+              <p className="text-xs text-slate-500 py-2">Loading stored resumes...</p>
+            ) : resumeLoadStatus === 'error' ? (
+              <p className="text-xs text-rose-600 py-1 flex items-center justify-between">
+                <span>Failed to load stored resumes.</span>
+                <button
+                  type="button"
+                  onClick={handleRetryResumes}
+                  className="font-bold underline text-indigo-600 hover:text-indigo-800"
+                >
+                  Retry
+                </button>
+              </p>
+            ) : resumes.length === 0 ? (
+              <p className="text-xs text-rose-600 py-1">
                 No resumes uploaded yet. Please upload a resume first.
               </p>
             ) : (

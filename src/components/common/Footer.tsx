@@ -1,8 +1,10 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Logo } from './Logo';
+import { useAuth } from '../../context/AuthContext';
 
 export const Footer: React.FC = () => {
+  const { isAuthenticated } = useAuth();
   return (
     <footer className="bg-white border-t border-slate-200/80 mt-auto">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -23,18 +25,27 @@ export const Footer: React.FC = () => {
             </h4>
             <ul className="space-y-2.5 text-sm">
               <li>
-                <Link to="/analyze" className="text-slate-600 hover:text-indigo-600 transition-colors">
+                <Link
+                  to={isAuthenticated ? '/analyze' : '/demo/analysis'}
+                  className="text-slate-600 hover:text-indigo-600 transition-colors"
+                >
                   Resume Analyzer
                 </Link>
               </li>
               <li>
-                <Link to="/job-match" className="text-slate-600 hover:text-indigo-600 transition-colors">
+                <Link
+                  to={isAuthenticated ? '/job-match' : '/demo/job-match'}
+                  className="text-slate-600 hover:text-indigo-600 transition-colors"
+                >
                   Job Match Engine
                 </Link>
               </li>
               <li>
-                <Link to="/dashboard" className="text-slate-600 hover:text-indigo-600 transition-colors">
-                  Candidate Dashboard
+                <Link
+                  to={isAuthenticated ? '/dashboard' : '/demo'}
+                  className="text-slate-600 hover:text-indigo-600 transition-colors"
+                >
+                  {isAuthenticated ? 'Candidate Dashboard' : 'Demo Dashboard'}
                 </Link>
               </li>
               <li>

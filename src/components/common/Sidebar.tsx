@@ -7,6 +7,8 @@ import {
   History,
   FileCode,
   Sparkles,
+  Compass,
+  ClipboardList,
   Settings,
   HelpCircle,
   LogOut,
@@ -18,6 +20,7 @@ import { Logo } from './Logo';
 import { Avatar } from '../ui/Avatar';
 import { Badge } from '../ui/Badge';
 import { useAuth } from '../../context/AuthContext';
+import { SIDEBAR_NAV_SECTIONS } from '../../data/navigation';
 import { cn } from '../../lib/utils';
 
 export interface SidebarProps {
@@ -62,6 +65,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         return <FileCode {...iconProps} />;
       case 'Sparkles':
         return <Sparkles {...iconProps} />;
+      case 'Compass':
+        return <Compass {...iconProps} />;
+      case 'ClipboardList':
+        return <ClipboardList {...iconProps} />;
       case 'Settings':
         return <Settings {...iconProps} />;
       case 'HelpCircle':
@@ -111,164 +118,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Navigation Sections */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        {/* Main Group */}
-        <div className="space-y-1">
-          <NavLink
-            to="/dashboard"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Dashboard' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('LayoutDashboard', isActive)}
-                {!isCollapsed && <span>Dashboard</span>}
-              </>
-            )}
-          </NavLink>
+        {SIDEBAR_NAV_SECTIONS.map((section, sectionIdx) => (
+          <React.Fragment key={section.title || `section-${sectionIdx}`}>
+            {sectionIdx > 0 && <div className="h-px bg-slate-100 mx-2" />}
+            <div className="space-y-1">
+              {section.title && !isCollapsed && (
+                <div className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {section.title}
+                </div>
+              )}
 
-          <NavLink
-            to="/analyze"
-            onClick={onCloseMobile}
-            className={({ isActive }) =>
-              navItemClass(
-                isActive ||
-                  location.pathname.startsWith('/analyze') ||
-                  location.pathname.startsWith('/analyzing') ||
-                  location.pathname.startsWith('/results')
-              )
-            }
-            title={isCollapsed ? 'Resume Analyzer' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon(
-                  'FileSearch',
-                  isActive ||
-                    location.pathname.startsWith('/analyze') ||
-                    location.pathname.startsWith('/analyzing') ||
-                    location.pathname.startsWith('/results')
-                )}
-                {!isCollapsed && <span>Resume Analyzer</span>}
-              </>
-            )}
-          </NavLink>
+              {section.items.map((item) => {
+                const isPrefixMatch = Boolean(
+                  item.activeMatchPrefixes?.some((prefix) =>
+                    location.pathname.startsWith(prefix)
+                  )
+                );
 
-          <NavLink
-            to="/job-match"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Job Match' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('Briefcase', isActive)}
-                {!isCollapsed && <span>Job Match</span>}
-              </>
-            )}
-          </NavLink>
-
-          <NavLink
-            to="/history"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Analysis History' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('History', isActive)}
-                {!isCollapsed && <span>Analysis History</span>}
-              </>
-            )}
-          </NavLink>
-        </div>
-
-        {/* Divider */}
-        <div className="h-px bg-slate-100 mx-2" />
-
-        {/* Tools & Recommendations Group */}
-        <div className="space-y-1">
-          {!isCollapsed && (
-            <div className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Tools
+                return (
+                  <NavLink
+                    key={item.href}
+                    to={item.href}
+                    onClick={onCloseMobile}
+                    className={({ isActive }) =>
+                      navItemClass(isActive || isPrefixMatch)
+                    }
+                    title={isCollapsed ? item.name : undefined}
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {getIcon(item.iconName, isActive || isPrefixMatch)}
+                        {!isCollapsed &&
+                          (item.badge ? (
+                            <div className="flex items-center justify-between w-full">
+                              <span>{item.name}</span>
+                              <Badge variant="purple" size="sm">
+                                {item.badge}
+                              </Badge>
+                            </div>
+                          ) : (
+                            <span>{item.name}</span>
+                          ))}
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
             </div>
-          )}
-
-          <NavLink
-            to="/builder"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Resume Builder' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('FileCode', isActive)}
-                {!isCollapsed && (
-                  <div className="flex items-center justify-between w-full">
-                    <span>Resume Builder</span>
-                    <Badge variant="purple" size="sm">
-                      Beta
-                    </Badge>
-                  </div>
-                )}
-              </>
-            )}
-          </NavLink>
-
-          <NavLink
-            to="/recommendations"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'AI Recommendations' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('Sparkles', isActive)}
-                {!isCollapsed && <span>AI Recommendations</span>}
-              </>
-            )}
-          </NavLink>
-        </div>
-
-        {/* Divider */}
-        <div className="h-px bg-slate-100 mx-2" />
-
-        {/* Settings & Support Group */}
-        <div className="space-y-1">
-          {!isCollapsed && (
-            <div className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Preferences
-            </div>
-          )}
-
-          <NavLink
-            to="/settings"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Settings' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('Settings', isActive)}
-                {!isCollapsed && <span>Settings</span>}
-              </>
-            )}
-          </NavLink>
-
-          <NavLink
-            to="/help"
-            onClick={onCloseMobile}
-            className={({ isActive }) => navItemClass(isActive)}
-            title={isCollapsed ? 'Help & Support' : undefined}
-          >
-            {({ isActive }) => (
-              <>
-                {getIcon('HelpCircle', isActive)}
-                {!isCollapsed && <span>Help & Support</span>}
-              </>
-            )}
-          </NavLink>
-        </div>
+          </React.Fragment>
+        ))}
       </div>
 
       {/* Collapse Toggle Button for Tablet/Desktop */}

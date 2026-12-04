@@ -4,11 +4,32 @@ import { Menu, X } from 'lucide-react';
 import { Logo } from '../components/common/Logo';
 import { Footer } from '../components/common/Footer';
 import { Button } from '../components/ui/Button';
+import { PUBLIC_NAV_LINKS } from '../data/navigation';
+import { useAuth } from '../context/AuthContext';
 
 export const PublicLayout: React.FC = () => {
   const location = useLocation();
+  const { isAuthenticated } = useAuth();
   const isAuthPage = location.pathname === '/auth' || location.pathname === '/login' || location.pathname === '/signup';
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  const resolveLinkHref = (href: string, authenticatedHref?: string) => {
+    return isAuthenticated && authenticatedHref ? authenticatedHref : href;
+  };
+
+  const handleNavClick = (targetHref: string, closeMobile: boolean = false) => {
+    if (closeMobile) {
+      setIsMobileMenuOpen(false);
+    }
+
+    if (targetHref.startsWith('/#') && location.pathname === '/') {
+      const targetId = targetHref.slice(2);
+      const element = document.getElementById(targetId);
+      if (element && typeof element.scrollIntoView === 'function') {
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -19,34 +40,45 @@ export const PublicLayout: React.FC = () => {
 
           {/* Nav links (hidden on auth page) */}
           {!isAuthPage && (
-            <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">
-              <Link to="/#features" className="hover:text-slate-900 transition-colors">
-                Features
-              </Link>
-              <Link to="/#how-it-works" className="hover:text-slate-900 transition-colors">
-                How It Works
-              </Link>
-              <Link to="/analyze" className="hover:text-slate-900 transition-colors">
-                Analyzer
-              </Link>
-              <Link to="/job-match" className="hover:text-slate-900 transition-colors">
-                Job Match
-              </Link>
+            <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-medium text-slate-600">
+              {PUBLIC_NAV_LINKS.map((link) => {
+                const targetHref = resolveLinkHref(link.href, link.authenticatedHref);
+                return (
+                  <Link
+                    key={link.name}
+                    to={targetHref}
+                    onClick={() => handleNavClick(targetHref)}
+                    className="hover:text-slate-900 transition-colors"
+                  >
+                    {link.name}
+                  </Link>
+                );
+              })}
             </nav>
           )}
 
           {/* Action buttons & Mobile Hamburger */}
           <div className="flex items-center gap-2 sm:gap-3">
-            <Link to="/login" className="hidden sm:inline-block">
-              <Button variant="ghost" size="sm">
-                Sign In
-              </Button>
-            </Link>
-            <Link to="/dashboard" className="hidden xs:inline-block">
-              <Button variant="primary" size="sm">
-                Go to App
-              </Button>
-            </Link>
+            {isAuthenticated ? (
+              <Link to="/dashboard" className="hidden xs:inline-block">
+                <Button variant="primary" size="sm">
+                  Go to App
+                </Button>
+              </Link>
+            ) : (
+              <>
+                <Link to="/login" className="hidden sm:inline-block">
+                  <Button variant="ghost" size="sm">
+                    Sign In
+                  </Button>
+                </Link>
+                <Link to="/demo" className="hidden xs:inline-block">
+                  <Button variant="primary" size="sm">
+                    Explore Demo
+                  </Button>
+                </Link>
+              </>
+            )}
 
             {/* Mobile Menu Toggle Button */}
             {!isAuthPage && (
@@ -66,47 +98,42 @@ export const PublicLayout: React.FC = () => {
         {!isAuthPage && isMobileMenuOpen && (
           <div className="md:hidden bg-white/98 border-b border-slate-200/90 shadow-lg px-4 pt-3 pb-5 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
             <nav className="flex flex-col space-y-2 text-sm font-semibold text-slate-700">
-              <Link
-                to="/#features"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="px-3 py-2 rounded-xl hover:bg-slate-100/80 transition-colors"
-              >
-                Features
-              </Link>
-              <Link
-                to="/#how-it-works"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="px-3 py-2 rounded-xl hover:bg-slate-100/80 transition-colors"
-              >
-                How It Works
-              </Link>
-              <Link
-                to="/analyze"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="px-3 py-2 rounded-xl hover:bg-slate-100/80 transition-colors"
-              >
-                Resume Analyzer
-              </Link>
-              <Link
-                to="/job-match"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="px-3 py-2 rounded-xl hover:bg-slate-100/80 transition-colors"
-              >
-                Job Match Engine
-              </Link>
+              {PUBLIC_NAV_LINKS.map((link) => {
+                const targetHref = resolveLinkHref(link.href, link.authenticatedHref);
+                return (
+                  <Link
+                    key={link.name}
+                    to={targetHref}
+                    onClick={() => handleNavClick(targetHref, true)}
+                    className="px-3 py-2 rounded-xl hover:bg-slate-100/80 transition-colors"
+                  >
+                    {link.name}
+                  </Link>
+                );
+              })}
             </nav>
 
             <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
-              <Link to="/login" onClick={() => setIsMobileMenuOpen(false)}>
-                <Button variant="outline" size="sm" className="w-full justify-center">
-                  Sign In
-                </Button>
-              </Link>
-              <Link to="/dashboard" onClick={() => setIsMobileMenuOpen(false)}>
-                <Button variant="primary" size="sm" className="w-full justify-center">
-                  Go to App
-                </Button>
-              </Link>
+              {isAuthenticated ? (
+                <Link to="/dashboard" onClick={() => setIsMobileMenuOpen(false)}>
+                  <Button variant="primary" size="sm" className="w-full justify-center">
+                    Go to App
+                  </Button>
+                </Link>
+              ) : (
+                <>
+                  <Link to="/login" onClick={() => setIsMobileMenuOpen(false)}>
+                    <Button variant="outline" size="sm" className="w-full justify-center">
+                      Sign In
+                    </Button>
+                  </Link>
+                  <Link to="/demo" onClick={() => setIsMobileMenuOpen(false)}>
+                    <Button variant="primary" size="sm" className="w-full justify-center">
+                      Explore Demo
+                    </Button>
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         )}

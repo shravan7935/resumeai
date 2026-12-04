@@ -66,6 +66,76 @@ export function isValidStatusTransition(
   return false;
 }
 
+// =========================================================================
+// High-Performance In-Memory Cache & Stale-While-Revalidate Engine
+// =========================================================================
+
+interface CachedAnalyses {
+  userId: string;
+  items: Analysis[];
+  fetchedAt: number;
+}
+
+let inMemoryAnalysesCache: CachedAnalyses | null = null;
+const CACHE_TTL_MS = 60 * 1000; // 60-second in-memory freshness window
+
+/**
+ * Safely extracts a numeric millisecond timestamp from various date representations
+ * (ISO string, number, JS Date, or Firestore Timestamp with .toDate()).
+ */
+export function extractAnalysisTimestamp(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const t = new Date(val).getTime();
+    return isNaN(t) ? 0 : t;
+  }
+  if (typeof val === 'object' && val !== null) {
+    if ('toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+      return (val as { toDate: () => Date }).toDate().getTime();
+    }
+    if (val instanceof Date) {
+      return val.getTime();
+    }
+  }
+  return 0;
+}
+
+/**
+ * Clears the in-memory analyses cache (e.g., on user logout or account switch).
+ */
+export function clearAnalysesCache(): void {
+  inMemoryAnalysesCache = null;
+}
+
+/**
+ * Retrieves synchronously available cached analyses for a given user.
+ * Checks both in-memory cache and localStorage with strict user isolation.
+ */
+export function getCachedAnalyses(userId?: string): Analysis[] | null {
+  const targetUid = userId || auth.currentUser?.uid;
+  if (!targetUid) return null;
+
+  // 1. In-memory cache hit
+  if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === targetUid) {
+    return inMemoryAnalysesCache.items;
+  }
+
+  // 2. Synchronous localStore fallback
+  const locals = getLocalAnalyses(targetUid);
+  if (locals && locals.length > 0) {
+    locals.sort((a, b) => extractAnalysisTimestamp(b.createdAt) - extractAnalysisTimestamp(a.createdAt));
+    inMemoryAnalysesCache = {
+      userId: targetUid,
+      items: locals,
+      fetchedAt: Date.now(),
+    };
+    return locals;
+  }
+
+  return null;
+}
+
 /**
  * Creates and persists a new resume analysis document in Firestore.
  * Enforces ownership validation against the authenticated user and associated resume.
@@ -148,19 +218,34 @@ export async function createAnalysis(
     updatedAt: new Date().toISOString(),
   };
 
-  saveLocalAnalysis(authenticatedUid, newAnalysis);
-
   try {
     await setDoc(analysisDocRef, {
       ...newAnalysis,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch (err) {
-    console.warn('[AnalysisService] Firestore createAnalysis deferred to localStore:', err);
-  }
+    saveLocalAnalysis(authenticatedUid, newAnalysis);
 
-  return newAnalysis;
+    // Synchronize in-memory cache immediately
+    if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === authenticatedUid) {
+      inMemoryAnalysesCache.items = [
+        newAnalysis,
+        ...inMemoryAnalysesCache.items.filter((a) => a.id !== newAnalysis.id),
+      ];
+      inMemoryAnalysesCache.fetchedAt = Date.now();
+    } else {
+      inMemoryAnalysesCache = {
+        userId: authenticatedUid,
+        items: [newAnalysis],
+        fetchedAt: Date.now(),
+      };
+    }
+
+    return newAnalysis;
+  } catch (err) {
+    console.error('[AnalysisService] Firestore createAnalysis failed:', err);
+    throw new Error('Failed to save analysis report to cloud storage.');
+  }
 }
 
 /**
@@ -198,31 +283,58 @@ export async function getAnalysis(id: string): Promise<Analysis | null> {
   return getLocalAnalysisById(currentUser.uid, id);
 }
 
+export interface GetUserAnalysesOptions {
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}
+
 /**
  * Retrieves all analysis reports for the currently authenticated user.
- * Results are sorted from newest to oldest with safe default pagination.
+ * Optimized with user-scoped in-memory caching, timeout protection,
+ * and resilient in-memory sorting.
  */
-export async function getUserAnalyses(limitCount: number = 20): Promise<Analysis[]> {
+export async function getUserAnalyses(
+  limitCount: number = 20,
+  options?: GetUserAnalysesOptions
+): Promise<Analysis[]> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     return [];
   }
 
+  const uid = currentUser.uid;
   const effectiveLimit = Math.max(1, Math.min(100, limitCount));
+  const forceRefresh = options?.forceRefresh || false;
+  const timeoutMs = options?.timeoutMs || 2500;
 
+  // 1. Fast Path: In-memory cache hit with freshness check
+  if (
+    !forceRefresh &&
+    inMemoryAnalysesCache &&
+    inMemoryAnalysesCache.userId === uid &&
+    Date.now() - inMemoryAnalysesCache.fetchedAt < CACHE_TTL_MS
+  ) {
+    return inMemoryAnalysesCache.items.slice(0, effectiveLimit);
+  }
+
+  // 2. Query Firestore with timeout protection
   try {
     const analysesRef = collection(db, 'analyses');
     const q = query(
       analysesRef,
-      where('userId', '==', currentUser.uid),
-      orderBy('createdAt', 'desc'),
+      where('userId', '==', uid),
       limit(effectiveLimit)
     );
 
-    const querySnapshot = await getDocs(q);
+    const fetchPromise = getDocs(q);
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Firestore query timeout')), timeoutMs)
+    );
+
+    const querySnapshot = (await Promise.race([fetchPromise, timeoutPromise])) as any;
     const results: Analysis[] = [];
 
-    querySnapshot.forEach((docSnap) => {
+    querySnapshot.forEach((docSnap: any) => {
       const data = docSnap.data() as Analysis;
       results.push({
         ...data,
@@ -231,14 +343,44 @@ export async function getUserAnalyses(limitCount: number = 20): Promise<Analysis
     });
 
     if (results.length > 0) {
-      results.forEach((a) => saveLocalAnalysis(currentUser.uid, a));
-      return results;
+      // Sort newest to oldest in-memory to eliminate composite index latency
+      results.sort(
+        (a, b) => extractAnalysisTimestamp(b.createdAt) - extractAnalysisTimestamp(a.createdAt)
+      );
+
+      // Populate memory cache
+      inMemoryAnalysesCache = {
+        userId: uid,
+        items: results,
+        fetchedAt: Date.now(),
+      };
+
+      // Synchronize to local storage
+      results.forEach((a) => saveLocalAnalysis(uid, a));
+
+      return results.slice(0, effectiveLimit);
     }
   } catch (error) {
-    console.warn('[AnalysisService] Firestore getUserAnalyses deferred to localStore:', error);
+    console.warn('[AnalysisService] Firestore getUserAnalyses deferred to cache/localStore:', error);
   }
 
-  const locals = getLocalAnalyses(currentUser.uid);
+  // 3. Fallback: Return in-memory cache if available
+  if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === uid && inMemoryAnalysesCache.items.length > 0) {
+    return inMemoryAnalysesCache.items.slice(0, effectiveLimit);
+  }
+
+  // 4. Fallback: Synchronous localStorage
+  const locals = getLocalAnalyses(uid);
+  locals.sort(
+    (a, b) => extractAnalysisTimestamp(b.createdAt) - extractAnalysisTimestamp(a.createdAt)
+  );
+
+  inMemoryAnalysesCache = {
+    userId: uid,
+    items: locals,
+    fetchedAt: Date.now(),
+  };
+
   return locals.slice(0, effectiveLimit);
 }
 
@@ -375,34 +517,146 @@ export async function updateAnalysis(
   }
 
   const analysisDocRef = doc(db, 'analyses', id);
-  await updateDoc(analysisDocRef, {
-    ...updates,
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await updateDoc(analysisDocRef, {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+
+    saveLocalAnalysis(currentUser.uid, {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === currentUser.uid) {
+      const idx = inMemoryAnalysesCache.items.findIndex((a) => a.id === id);
+      if (idx >= 0) {
+        inMemoryAnalysesCache.items[idx] = {
+          ...inMemoryAnalysesCache.items[idx],
+          ...updates,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+  } catch (err) {
+    console.error(`[AnalysisService] Failed to update analysis ${id}:`, err);
+    throw new Error('Failed to update analysis record in cloud storage.');
+  }
 }
 
 /**
- * Deletes an analysis report from Firestore.
- * Note: Deleting an analysis does NOT delete the referenced resume.
+ * Deletes an analysis report from Firestore and local cache.
+ * Note: Deleting an analysis does NOT delete referenced resume files in Storage or Firestore,
+ * as resumes are independent assets shared across analyses and features.
  */
-export async function deleteAnalysis(id: string): Promise<void> {
+export async function deleteAnalysis(
+  id: string,
+  options?: { timeoutMs?: number }
+): Promise<void> {
+  if (!id || typeof id !== 'string' || !id.trim()) {
+    throw new Error('Analysis ID is required.');
+  }
+
+  const cleanId = id.trim();
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error('Authentication required to delete analysis.');
   }
 
-  // Verify ownership before deleting
-  const existing = await getAnalysis(id);
+  const uid = currentUser.uid;
+  const timeoutMs = options?.timeoutMs || 2500;
+
+  // 1. Fast authorization & existence verification
+  let existing: Analysis | null = null;
+
+  // Check in-memory cache first (< 0.1ms)
+  if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === uid) {
+    existing = inMemoryAnalysesCache.items.find((a) => a.id === cleanId) || null;
+  }
+
+  // Check localStorage second (< 0.1ms)
+  if (!existing) {
+    existing = getLocalAnalysisById(uid, cleanId);
+  }
+
+  // Check Firestore with timeout guard if not cached
+  if (!existing) {
+    try {
+      const analysisDocRef = doc(db, 'analyses', cleanId);
+      const getSnapPromise = getDoc(analysisDocRef);
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Firestore read timeout')), timeoutMs)
+      );
+      const snap = (await Promise.race([getSnapPromise, timeoutPromise])) as any;
+      if (snap && snap.exists()) {
+        const data = snap.data() as Analysis;
+        if (data.userId === uid) {
+          existing = { ...data, id: snap.id };
+        } else {
+          throw new Error('You do not have permission to delete this analysis report.');
+        }
+      }
+    } catch (err: any) {
+      if (err.message?.includes('permission')) {
+        throw err;
+      }
+      console.warn('[AnalysisService] Firestore getDoc timeout/error during delete check:', err);
+    }
+  }
+
   if (!existing) {
     throw new Error('Analysis report not found or access denied.');
   }
 
-  deleteLocalAnalysis(currentUser.uid, id);
+  // Strict ownership enforcement
+  if (existing.userId && existing.userId !== uid) {
+    throw new Error('You do not have permission to delete this analysis report.');
+  }
+
+  // 2. Delete from Firestore with timeout protection (never hangs on reconnecting or offline state)
   try {
-    const analysisDocRef = doc(db, 'analyses', id);
-    await deleteDoc(analysisDocRef);
-  } catch (err) {
-    console.warn('[AnalysisService] Firestore deleteDoc deferred:', err);
+    const analysisDocRef = doc(db, 'analyses', cleanId);
+    const deletePromise = deleteDoc(analysisDocRef);
+    const timeoutPromise = new Promise<void>((resolve) =>
+      setTimeout(() => {
+        console.warn(`[AnalysisService] Firestore deleteDoc timed out after ${timeoutMs}ms for ${cleanId}; progressing with local removal.`);
+        resolve();
+      }, timeoutMs)
+    );
+    await Promise.race([deletePromise, timeoutPromise]);
+  } catch (err: any) {
+    if (err?.code === 'permission-denied') {
+      throw new Error('You do not have permission to delete this analysis report.');
+    }
+    console.warn('[AnalysisService] Firestore deleteDoc exception, progressing with local cache removal:', err);
+  }
+
+  // 3. Clean up related recommendationActions belonging to this analysis
+  try {
+    const actionsQuery = query(
+      collection(db, 'recommendationActions'),
+      where('analysisId', '==', cleanId),
+      where('userId', '==', uid)
+    );
+    const actionsPromise = getDocs(actionsQuery);
+    const timeoutPromise = new Promise<any>((resolve) =>
+      setTimeout(() => resolve(null), 1500)
+    );
+    const actionsSnap = await Promise.race([actionsPromise, timeoutPromise]);
+    if (actionsSnap && actionsSnap.docs) {
+      for (const actionDoc of actionsSnap.docs) {
+        deleteDoc(doc(db, 'recommendationActions', actionDoc.id)).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-blocking cleanup of orphaned action items
+  }
+
+  // 4. Clean up from local storage and in-memory cache
+  deleteLocalAnalysis(uid, cleanId);
+  if (inMemoryAnalysesCache && inMemoryAnalysesCache.userId === uid) {
+    inMemoryAnalysesCache.items = inMemoryAnalysesCache.items.filter((a) => a.id !== cleanId);
   }
 }
 

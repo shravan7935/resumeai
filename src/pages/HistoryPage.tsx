@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   History,
@@ -29,6 +29,7 @@ import { useAuth } from '../context/AuthContext';
 import { useAnalysis } from '../context/AnalysisContext';
 import {
   getUserAnalyses,
+  getCachedAnalyses,
   deleteAnalysis,
   downloadAnalysisReport,
 } from '../services/analysisService';
@@ -40,15 +41,29 @@ export const HistoryPage: React.FC = () => {
   const { currentUser } = useAuth();
   const { setCurrentAnalysis } = useAnalysis();
 
-  const [analyses, setAnalyses] = useState<Analysis[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  // Instant mount with synchronous cache if available
+  const initialAnalyses = useMemo(() => {
+    if (!currentUser?.uid) return [];
+    return getCachedAnalyses(currentUser.uid) || [];
+  }, [currentUser?.uid]);
+
+  const [analyses, setAnalyses] = useState<Analysis[]>(initialAnalyses);
+  const [loading, setLoading] = useState<boolean>(() => initialAnalyses.length === 0);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const analysesRef = useRef<Analysis[]>(analyses);
+  analysesRef.current = analyses;
 
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [selectedRole, setSelectedRole] = useState<string>('ALL');
   const [selectedScoreRange, setSelectedScoreRange] = useState<string>('ALL');
   const [selectedTimeRange, setSelectedTimeRange] = useState<string>('ALL');
+
+  // Incremental display limit (10 items per chunk)
+  const [visibleLimit, setVisibleLimit] = useState<number>(10);
 
   // Deletion state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -56,6 +71,11 @@ export const HistoryPage: React.FC = () => {
 
   // Resume comparison selection state (max 2 items)
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
+
+  // Reset pagination when search or filters change
+  useEffect(() => {
+    setVisibleLimit(10);
+  }, [deferredSearchTerm, selectedRole, selectedScoreRange, selectedTimeRange]);
 
   // Toggle selection for comparison
   const toggleCompareSelection = (item: Analysis) => {
@@ -97,27 +117,38 @@ export const HistoryPage: React.FC = () => {
     setSelectedForCompare([]);
   };
 
-  // Fetch analyses for authenticated user
-  const fetchAnalyses = useCallback(async () => {
-    if (!currentUser) {
-      setAnalyses([]);
-      setLoading(false);
-      return;
-    }
+  // Fetch analyses for authenticated user (fast background revalidation if cached)
+  const fetchAnalyses = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      if (!currentUser) {
+        setAnalyses([]);
+        setLoading(false);
+        return;
+      }
 
-    setLoading(true);
-    setError(null);
+      const hasCachedData = analysesRef.current.length > 0;
+      if (!hasCachedData) {
+        setLoading(true);
+      } else {
+        setIsRefreshing(true);
+      }
+      setError(null);
 
-    try {
-      const data = await getUserAnalyses();
-      setAnalyses(data);
-    } catch (err: unknown) {
-      console.error('Failed to load user analyses:', err);
-      setError('Unable to load your analysis history.');
-    } finally {
-      setLoading(false);
-    }
-  }, [currentUser]);
+      try {
+        const data = await getUserAnalyses(50, { forceRefresh: options?.forceRefresh });
+        setAnalyses(data);
+      } catch (err: unknown) {
+        console.error('Failed to load user analyses:', err);
+        if (analysesRef.current.length === 0) {
+          setError('Unable to load your analysis history.');
+        }
+      } finally {
+        setLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [currentUser]
+  );
 
   useEffect(() => {
     fetchAnalyses();
@@ -188,29 +219,37 @@ export const HistoryPage: React.FC = () => {
     }
   };
 
-  // Combined filtering
+  // Combined filtering using deferred search value for responsive typing
   const filteredAnalyses = useMemo(() => {
+    const normalizedSearch = deferredSearchTerm.trim().toLowerCase();
+    const normalizedRole = selectedRole.trim().toLowerCase();
+
     return analyses.filter((item) => {
       // 1. Search term match (filename or target role)
-      const matchesSearch =
-        !searchTerm.trim() ||
-        item.resumeFileName.toLowerCase().includes(searchTerm.toLowerCase().trim()) ||
-        item.targetRole.toLowerCase().includes(searchTerm.toLowerCase().trim());
+      if (normalizedSearch) {
+        const nameMatch = (item.resumeFileName || '').toLowerCase().includes(normalizedSearch);
+        const roleMatch = (item.targetRole || '').toLowerCase().includes(normalizedSearch);
+        if (!nameMatch && !roleMatch) return false;
+      }
 
       // 2. Role filter match
-      const matchesRole =
-        selectedRole === 'ALL' ||
-        item.targetRole.trim().toLowerCase() === selectedRole.trim().toLowerCase();
+      if (selectedRole !== 'ALL' && (item.targetRole || '').trim().toLowerCase() !== normalizedRole) {
+        return false;
+      }
 
       // 3. Score filter match
-      const matchesScore = isScoreWithinRange(item.overallScore, selectedScoreRange);
+      if (!isScoreWithinRange(item.overallScore, selectedScoreRange)) {
+        return false;
+      }
 
       // 4. Time range filter match
-      const matchesDate = isDateWithinRange(item.createdAt, selectedTimeRange);
+      if (!isDateWithinRange(item.createdAt, selectedTimeRange)) {
+        return false;
+      }
 
-      return matchesSearch && matchesRole && matchesScore && matchesDate;
+      return true;
     });
-  }, [analyses, searchTerm, selectedRole, selectedScoreRange, selectedTimeRange]);
+  }, [analyses, deferredSearchTerm, selectedRole, selectedScoreRange, selectedTimeRange]);
 
   const hasActiveFilters =
     searchTerm.trim() !== '' ||
@@ -225,19 +264,32 @@ export const HistoryPage: React.FC = () => {
     setSelectedTimeRange('ALL');
   };
 
-  // Delete handler
+  // Delete handler with robust asynchronous state management
   const confirmDelete = async () => {
-    if (!deleteTargetId) return;
+    if (!deleteTargetId || isDeleting) return;
 
     setIsDeleting(true);
+    const targetId = deleteTargetId;
+
     try {
-      await deleteAnalysis(deleteTargetId);
-      setAnalyses((prev) => prev.filter((item) => item.id !== deleteTargetId));
+      await deleteAnalysis(targetId);
+
+      // Remove deleted record from visible history list
+      setAnalyses((prev) => prev.filter((item) => item.id !== targetId));
+
+      // Remove from comparison selection if this record was selected
+      setSelectedForCompare((prev) => prev.filter((id) => id !== targetId));
+
       toast.success('Analysis deleted successfully.');
       setDeleteTargetId(null);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Error deleting analysis:', err);
-      toast.error('Unable to delete this analysis. Please try again.');
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to delete this analysis. Please try again.';
+      toast.error('Deletion Failed', msg);
+      // Keep modal open so the user can inspect the error and retry
     } finally {
       setIsDeleting(false);
     }
@@ -313,6 +365,13 @@ export const HistoryPage: React.FC = () => {
       <PageHeader
         title="Analysis History"
         description="View past resume diagnostic runs, compare score progress, and review previous ATS reports."
+        badge={
+          isRefreshing ? (
+            <Badge variant="primary" size="sm" dot>
+              Refreshing...
+            </Badge>
+          ) : undefined
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -412,10 +471,28 @@ export const HistoryPage: React.FC = () => {
       </div>
 
       {/* Main Content Area */}
-      {loading ? (
-        <Card className="p-16 text-center">
-          <LoadingIndicator size="lg" text="Loading your analysis history..." />
-        </Card>
+      {loading && analyses.length === 0 ? (
+        <div className="space-y-3" aria-busy="true" aria-label="Loading your analysis history...">
+          {[1, 2, 3].map((n) => (
+            <Card key={n} className="p-5 animate-pulse border-slate-200/80">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-5 h-5 rounded-md bg-slate-200 shrink-0 mt-1" />
+                  <div className="w-11 h-11 rounded-xl bg-slate-200 shrink-0" />
+                  <div className="space-y-2">
+                    <div className="h-4 w-48 sm:w-64 bg-slate-200 rounded" />
+                    <div className="h-3 w-32 bg-slate-100 rounded" />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 self-end sm:self-auto">
+                  <div className="h-9 w-14 bg-slate-100 rounded-lg" />
+                  <div className="h-9 w-14 bg-slate-100 rounded-lg" />
+                  <div className="h-8 w-20 bg-slate-200 rounded-lg" />
+                </div>
+              </div>
+            </Card>
+          ))}
+        </div>
       ) : error ? (
         <Card className="p-12 text-center space-y-4">
           <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
@@ -427,7 +504,7 @@ export const HistoryPage: React.FC = () => {
             </h3>
             <p className="text-xs text-slate-500">Please try again.</p>
           </div>
-          <Button variant="outline" size="sm" onClick={fetchAnalyses}>
+          <Button variant="outline" size="sm" onClick={() => fetchAnalyses({ forceRefresh: true })}>
             Retry
           </Button>
         </Card>
@@ -471,7 +548,7 @@ export const HistoryPage: React.FC = () => {
       ) : (
         /* Analyses List */
         <div className="space-y-3">
-          {filteredAnalyses.map((item) => {
+          {filteredAnalyses.slice(0, visibleLimit).map((item) => {
             const isSelected = selectedForCompare.includes(item.id);
             const isCompleted = item.status === 'completed';
 
@@ -635,6 +712,19 @@ export const HistoryPage: React.FC = () => {
               </Card>
             );
           })}
+
+          {/* Incremental Pagination Button */}
+          {filteredAnalyses.length > visibleLimit && (
+            <div className="pt-3 pb-2 flex justify-center">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleLimit((prev) => prev + 10)}
+              >
+                Load More ({filteredAnalyses.length - visibleLimit} remaining)
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -686,12 +776,16 @@ export const HistoryPage: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       <Modal
-        isOpen={!!deleteTargetId}
-        onClose={() => !isDeleting && setDeleteTargetId(null)}
+        isOpen={Boolean(deleteTargetId)}
+        onClose={() => {
+          if (!isDeleting) {
+            setDeleteTargetId(null);
+          }
+        }}
         title="Delete this analysis?"
         description="Are you sure you want to delete this resume analysis? This action cannot be undone."
         footer={
-          <>
+          <div className="flex items-center justify-end gap-3 w-full">
             <Button
               variant="ghost"
               onClick={() => setDeleteTargetId(null)}
@@ -700,13 +794,16 @@ export const HistoryPage: React.FC = () => {
               Cancel
             </Button>
             <Button
+              id="btn-confirm-delete-analysis"
+              data-testid="btn-modal-confirm-delete"
               variant="danger"
               onClick={confirmDelete}
               isLoading={isDeleting}
+              disabled={isDeleting}
             >
               Delete Analysis
             </Button>
-          </>
+          </div>
         }
       >
         <p className="text-xs text-slate-600">
