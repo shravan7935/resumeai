@@ -74,6 +74,8 @@ export interface NotificationJob {
   expiresAtMs: number;
   createdAtMs: number;
   updatedAtMs: number;
+  processingLeaseUntilMs?: number;
+  claimToken?: string;
   sentAtMs?: number;
   lastError?: string;
 }
@@ -100,4 +102,40 @@ export interface EmailDeliveryResult {
   messageId?: string;
   error?: string;
   retryable?: boolean;
+}
+
+export type AnalysisJobStatus = 'pending' | 'processing' | 'completed' | 'failed';
+
+export type AnalysisJobStage =
+  | 'upload_validated'
+  | 'extracting_text'
+  | 'preprocessing'
+  | 'ai_analysis'
+  | 'validating_response'
+  | 'saving_results'
+  | 'completed'
+  | 'failed';
+
+export interface AnalysisJobRecord {
+  jobId: string;
+  userId: string;
+  fingerprint: string;
+  resumeId?: string;
+  fileName: string;
+  targetRole: string;
+  experienceLevel: string;
+  jobDescriptionProvided: boolean;
+  status: AnalysisJobStatus;
+  stage: AnalysisJobStage;
+  stageLabel: string;
+  progress: number;
+  attemptNumber: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  expiresAtMs: number;
+  result?: Record<string, any>;
+  error?: {
+    code: string;
+    message: string;
+  };
 }

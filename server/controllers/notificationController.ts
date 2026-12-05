@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../types';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import { getUserNotificationProfile } from '../repositories/authRepository';
 import { notificationRepository } from '../repositories/notificationRepository';
 import { defaultEmailProvider } from '../services/emailProvider';
@@ -18,31 +19,58 @@ export async function getNotificationStatus(
   });
   if (!auth) return res;
 
-  const profile = await getUserNotificationProfile(auth.uid, auth.idToken);
-  const jobs = notificationRepository.getUserJobs(auth.uid).slice(0, 20).map((job) => ({
-    id: job.id,
-    category: job.category,
-    eventType: job.eventType,
-    subject: job.subject,
-    status: job.status,
-    attempts: job.attempts,
-    createdAtMs: job.createdAtMs,
-    sentAtMs: job.sentAtMs,
-  }));
+  if (
+    !(await enforceAuthenticatedRateLimit(req, res, {
+      bucket: 'read',
+      uid: auth.uid,
+      idToken: auth.idToken,
+      message: 'Too many notification status requests. Please slow down.',
+    }))
+  ) {
+    return res;
+  }
 
-  return res.status(200).json({
-    success: true,
-    data: {
-      provider: defaultEmailProvider.providerName,
-      providerConfigured: defaultEmailProvider.isConfigured(),
-      preferences: {
-        emailAlerts: profile?.emailAlerts ?? true,
-        matchAlerts: profile?.matchAlerts ?? true,
+  try {
+    const profile = await getUserNotificationProfile(auth.uid, auth.idToken);
+    const userJobs = await notificationRepository.getUserJobs(auth.uid, {
+      idToken: auth.idToken,
+      limit: 20,
+    });
+    const jobs = userJobs.slice(0, 20).map((job) => ({
+      id: job.id,
+      category: job.category,
+      eventType: job.eventType,
+      subject: job.subject,
+      status: job.status,
+      attempts: job.attempts,
+      createdAtMs: job.createdAtMs,
+      sentAtMs: job.sentAtMs,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        provider: defaultEmailProvider.providerName,
+        providerConfigured: defaultEmailProvider.isConfigured(),
+        preferences: {
+          emailAlerts: profile?.emailAlerts ?? true,
+          matchAlerts: profile?.matchAlerts ?? true,
+        },
+        recentJobs: jobs,
       },
-      recentJobs: jobs,
-    },
-    requestId,
-  });
+      requestId,
+    });
+  } catch (err: unknown) {
+    recordMetricError('DATABASE_ERROR');
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Unable to retrieve persistent notification status right now.',
+      },
+      requestId,
+    });
+  }
 }
 
 export async function triggerApplicationNotificationEvent(
@@ -67,6 +95,17 @@ export async function triggerApplicationNotificationEvent(
     missingHeaderMessage: 'Authentication required to record notification events.',
   });
   if (!auth) return res;
+
+  if (
+    !(await enforceAuthenticatedRateLimit(req, res, {
+      bucket: 'notifications_write',
+      uid: auth.uid,
+      idToken: auth.idToken,
+      message: 'Too many notification event requests. Please try again later.',
+    }))
+  ) {
+    return res;
+  }
 
   const { applicationId, company, role, status } = req.body || {};
 

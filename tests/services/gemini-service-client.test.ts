@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { analyzeResume, AnalysisError } from '../../src/services/geminiService';
+import {
+  analyzeResume,
+  startAnalysisJob,
+  getAnalysisJobStatus,
+  pollAnalysisJob,
+  AnalysisError,
+} from '../../src/services/geminiService';
 import { AnalysisInput } from '../../src/types';
 
 // Mock Firebase Auth
@@ -255,5 +261,181 @@ describe('Frontend analyzeResume Service Client', () => {
     await analyzeResume(input);
     const parsed = JSON.parse(capturedBody);
     expect(parsed.resumeId).toBeUndefined();
+  });
+});
+
+describe('Frontend Async Analysis Job Client (startAnalysisJob & pollAnalysisJob)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('starts an async job via POST /api/analyze-resume/jobs with attempt metadata', async () => {
+    let capturedUrl = '';
+    let capturedBody = '';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, options: RequestInit) => {
+        capturedUrl = url;
+        capturedBody = options.body as string;
+        return Promise.resolve({
+          ok: true,
+          status: 202,
+          json: async () => ({
+            success: true,
+            data: {
+              jobId: 'job-101',
+              status: 'processing',
+              stage: 'upload_validated',
+              stageLabel: 'Validating resume & job configuration...',
+              progress: 12,
+              attemptNumber: 2,
+              fileName: 'Sudhir_Resume.pdf',
+              targetRole: 'Full Stack Developer',
+              experienceLevel: 'Fresher',
+              jobDescriptionProvided: false,
+              createdAtMs: 1000,
+              updatedAtMs: 1000,
+            },
+          }),
+        });
+      })
+    );
+
+    const job = await startAnalysisJob(
+      {
+        resumeFileName: 'Sudhir_Resume.pdf',
+        resumeFileType: 'application/pdf',
+        resumeFileSize: '120 KB',
+        targetRole: 'Full Stack Developer',
+        experienceLevel: 'Fresher',
+        extractedText: 'Sudhir Full Stack Developer React Node.js TypeScript PostgreSQL fresher resume.',
+      },
+      { attemptNumber: 2, forceRetry: true }
+    );
+
+    expect(capturedUrl).toBe('/api/analyze-resume/jobs');
+    expect(job.jobId).toBe('job-101');
+    const parsed = JSON.parse(capturedBody);
+    expect(parsed.attemptNumber).toBe(2);
+    expect(parsed.forceRetry).toBe(true);
+  });
+
+  it('polls job stages until completion and tolerates transient poll failures', async () => {
+    let pollCalls = 0;
+    const progressStages: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: {
+                jobId: 'job-poll-1',
+                status: 'processing',
+                stage: 'ai_analysis',
+                stageLabel: 'Running Gemini AI diagnostics...',
+                progress: 60,
+                attemptNumber: 1,
+                fileName: 'Sudhir_Resume.pdf',
+                targetRole: 'Full Stack Developer',
+                experienceLevel: 'Fresher',
+                jobDescriptionProvided: false,
+                createdAtMs: 1000,
+                updatedAtMs: 1500,
+              },
+            }),
+          });
+        }
+        if (pollCalls === 2) {
+          // Transient network error that pollAnalysisJob should survive
+          return Promise.reject(new Error('Temporary socket reset'));
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              jobId: 'job-poll-1',
+              status: 'completed',
+              stage: 'completed',
+              stageLabel: 'Analysis ready',
+              progress: 100,
+              attemptNumber: 1,
+              fileName: 'Sudhir_Resume.pdf',
+              targetRole: 'Full Stack Developer',
+              experienceLevel: 'Fresher',
+              jobDescriptionProvided: false,
+              createdAtMs: 1000,
+              updatedAtMs: 2500,
+              result: {
+                overallScore: 84,
+                atsScore: 82,
+                summary: 'Solid fresher full stack resume.',
+                strengths: [],
+                weaknesses: [],
+                recommendations: [],
+              },
+            },
+          }),
+        });
+      })
+    );
+
+    const finalJob = await pollAnalysisJob('job-poll-1', {
+      pollIntervalMs: 5,
+      maxWaitMs: 5000,
+      onProgress: (j) => progressStages.push(j.stage),
+    });
+
+    expect(pollCalls).toBe(3);
+    expect(progressStages).toEqual(['ai_analysis', 'completed']);
+    expect(finalJob.status).toBe('completed');
+    expect(finalJob.result?.overallScore).toBe(84);
+  });
+
+  it('surfaces backend job failure messages cleanly without waiting until timeout', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            jobId: 'job-fail-1',
+            status: 'failed',
+            stage: 'failed',
+            stageLabel: 'AI analysis interrupted',
+            progress: 60,
+            attemptNumber: 1,
+            fileName: 'Broken.pdf',
+            targetRole: 'Full Stack Developer',
+            experienceLevel: 'Fresher',
+            jobDescriptionProvided: false,
+            createdAtMs: 1000,
+            updatedAtMs: 2000,
+            error: {
+              code: 'AI_SERVICE_UNAVAILABLE',
+              message: 'Gemini model experienced temporary overload across all fallback models.',
+            },
+          },
+        }),
+      })
+    );
+
+    await expect(
+      pollAnalysisJob('job-fail-1', { pollIntervalMs: 5, maxWaitMs: 5000 })
+    ).rejects.toThrow('Gemini model experienced temporary overload across all fallback models.');
+  });
+
+  it('validates jobId in getAnalysisJobStatus', async () => {
+    await expect(getAnalysisJobStatus('   ')).rejects.toThrow(AnalysisError);
   });
 });

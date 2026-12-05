@@ -67,7 +67,7 @@ export class NotificationWorker {
       expired: 0,
     };
 
-    const jobs = this.repo.getProcessableJobs(now, 20);
+    const jobs = await this.repo.getProcessableJobs(now, 20);
 
     for (const job of jobs) {
       const lockKey = `notif-job:${job.id}`;
@@ -82,6 +82,8 @@ export class NotificationWorker {
           await this.repo.updateJob({
             ...job,
             status: 'expired',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
             updatedAtMs: now,
             lastError: 'Notification job expired before delivery.',
           });
@@ -89,21 +91,21 @@ export class NotificationWorker {
           continue;
         }
 
-        // 2. Deduplication guard before delivery
-        const existingDelivered = await this.repo.hasDelivered(job.dedupeKey);
-        if (existingDelivered && job.status !== 'processing') {
-          // Ensure we don't send twice if another worker already delivered this dedupeKey
-          const persisted = this.repo.getJobById(job.id);
-          if (persisted?.status === 'sent') {
-            await this.repo.updateJob({
-              ...job,
-              status: 'skipped',
-              updatedAtMs: now,
-              lastError: 'Duplicate notification prevented.',
-            });
-            summary.skipped++;
-            continue;
-          }
+        // 2. Deduplication guard before delivery (ignores this job's active claim)
+        const existingDelivered = await this.repo.hasDelivered(job.dedupeKey, undefined, {
+          excludeJobId: job.id,
+        });
+        if (existingDelivered) {
+          await this.repo.updateJob({
+            ...job,
+            status: 'skipped',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
+            updatedAtMs: now,
+            lastError: 'Duplicate notification prevented.',
+          });
+          summary.skipped++;
+          continue;
         }
 
         // 3. Re-verify user preference at delivery time
@@ -116,6 +118,8 @@ export class NotificationWorker {
             await this.repo.updateJob({
               ...job,
               status: 'skipped',
+              claimToken: undefined,
+              processingLeaseUntilMs: undefined,
               updatedAtMs: now,
               lastError: 'User disabled this notification preference prior to delivery.',
             });
@@ -125,10 +129,12 @@ export class NotificationWorker {
         }
 
         // 4. Storm protection check at delivery time
-        if (!this.repo.canSendNotification(job.userId, now)) {
+        if (!(await this.repo.canSendNotification(job.userId, now))) {
           await this.repo.updateJob({
             ...job,
             status: 'skipped',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
             updatedAtMs: now,
             lastError: 'Hourly notification rate cap reached for user.',
           });
@@ -136,12 +142,13 @@ export class NotificationWorker {
           continue;
         }
 
-        // 5. Mark processing & invoke email provider
+        // 5. Mark processing with active lease & invoke email provider
         const attemptNumber = job.attempts + 1;
         const processingJob: NotificationJob = {
           ...job,
           status: 'processing',
           attempts: attemptNumber,
+          processingLeaseUntilMs: now + cfg.operationLockTtlMs,
           updatedAtMs: now,
         };
         await this.repo.updateJob(processingJob);
@@ -159,10 +166,12 @@ export class NotificationWorker {
 
         if (delivery.delivered) {
           await this.repo.markDelivered(job.dedupeKey, job.userId);
-          this.repo.recordNotificationSent(job.userId, now);
+          await this.repo.recordNotificationSent(job.userId, now, { jobId: job.id });
           await this.repo.updateJob({
             ...processingJob,
             status: 'sent',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
             sentAtMs: now,
             updatedAtMs: now,
             lastError: undefined,
@@ -179,6 +188,8 @@ export class NotificationWorker {
           await this.repo.updateJob({
             ...processingJob,
             status: 'pending',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
             nextAttemptAtMs: now + backoffMs,
             updatedAtMs: now,
             lastError: delivery.error || 'Transient email delivery error.',
@@ -188,6 +199,8 @@ export class NotificationWorker {
           await this.repo.updateJob({
             ...processingJob,
             status: 'failed',
+            claimToken: undefined,
+            processingLeaseUntilMs: undefined,
             updatedAtMs: now,
             lastError: delivery.error || 'Email delivery failed.',
           });

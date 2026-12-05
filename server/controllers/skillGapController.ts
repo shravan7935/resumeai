@@ -3,19 +3,20 @@ import { Response } from 'express';
 import { Type } from '@google/genai';
 import { AcquiredLock, AuthenticatedRequest } from '../types';
 import {
-  getGeminiClient,
-  getGeminiModel,
+  executeGeminiJsonWithFallback,
   normalizeInputText,
   safeParseJson,
+  sanitizePromptDelimiterTags,
   validateGeminiConfig,
+  wrapUntrustedPromptContent,
 } from '../geminiService';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import { verifyResumeOwnership } from '../repositories/authRepository';
-import { rateLimitRepository } from '../repositories/rateLimitRepository';
 import { lockRepository } from '../repositories/lockRepository';
 import { synthesizeSkillGapAnalysis } from '../services/skillGapEngine';
 import { hashString } from '../utils/crypto';
-import { recordMetricError } from '../utils/metrics';
+import { metrics, recordMetricError } from '../utils/metrics';
 
 export async function skillGapController(
   req: AuthenticatedRequest,
@@ -50,15 +51,16 @@ export async function skillGapController(
     const { uid: authenticatedUid, idToken } = auth;
     activeIdToken = idToken;
 
-    if (!(await rateLimitRepository.checkAndRecord(authenticatedUid, idToken))) {
-      return res.status(429).json({
-        success: false,
-        error: {
-          code: 'RATE_LIMIT_EXCEEDED',
-          message: 'Too many AI requests. Please try again in a few moments.',
-        },
-        requestId,
-      });
+    if (
+      !(await enforceAuthenticatedRateLimit(req, res, {
+        bucket: 'ai',
+        uid: authenticatedUid,
+        idToken,
+        errorCode: 'RATE_LIMIT_EXCEEDED',
+        message: 'Too many AI requests. Please try again in a few moments.',
+      }))
+    ) {
+      return res;
     }
 
     const { resumeId, resumeFileName, targetRole, jobDescription, resumeText } = req.body || {};
@@ -170,7 +172,13 @@ export async function skillGapController(
 
     if (validateGeminiConfig().isValid) {
       try {
-        const ai = getGeminiClient();
+        const safeRole = sanitizePromptDelimiterTags(effectiveRole);
+        const wrappedJobDesc = trimmedJobDesc
+          ? `Target Job Description Provided:\n${wrapUntrustedPromptContent('JOB_DESCRIPTION', trimmedJobDesc)}`
+          : 'No specific job description provided; evaluate against standard industry requirements for this role.';
+        const wrappedResume = wrapUntrustedPromptContent('CANDIDATE_RESUME', candidateResumeText, {
+          maxChars: 24000,
+        });
 
         const systemInstruction = `You are an elite career development strategist, technical recruiter, and engineering curriculum architect.
 Your mission is to perform a rigorous Skill Gap Analysis between a candidate's genuine RESUME and a TARGET JOB ROLE (plus optional JOB DESCRIPTION), and construct a personalized 4-Stage Learning Roadmap.
@@ -188,96 +196,87 @@ CRITICAL INTEGRITY & SECURITY MANDATES:
    - Stage 3: Practical Projects & Proof-of-Skill (portfolio-ready mini projects, completely free to build)
    - Stage 4: Interview & Job Preparation
 5. RESOURCES: Only recommend free, authoritative learning resources (official documentation such as MDN Web Docs, react.dev, docs.python.org, freeCodeCamp, etc.). Never invent fake course names or certificate URLs.
-6. READINESS SCORE: Calculated as: Math.round(((matchedSkillsCount * 1.0 + partialSkillsCount * 0.5) / totalIdentifiedSkills) * 100). Keep numbers consistent.`;
+6. READINESS SCORE: Calculated as: Math.round(((matchedSkillsCount * 1.0 + partialSkillsCount * 0.5) / totalIdentifiedSkills) * 100). Keep numbers consistent.
+7. Return strictly valid JSON with keys: readiness, matchedSkills, partiallyMatchedSkills, missingSkills, roadmapStages.`;
 
         const userPrompt = `Please evaluate candidate skill readiness and generate a 4-stage personalized learning roadmap:
 
-Target Role: ${effectiveRole}
-${trimmedJobDesc ? `Target Job Description Provided:\n<JOB_DESCRIPTION>\n${trimmedJobDesc}\n</JOB_DESCRIPTION>` : 'No specific job description provided; evaluate against standard industry requirements for this role.'}
+Target Role: ${safeRole}
+${wrappedJobDesc}
 
-<CANDIDATE_RESUME>
-${candidateResumeText}
-</CANDIDATE_RESUME>`;
+${wrappedResume}`;
 
-        const geminiCall = async () => {
-          return ai.models.generateContent({
-            model: getGeminiModel(),
-            contents: userPrompt,
-            config: {
-              systemInstruction,
-              temperature: 0.25,
-              responseMimeType: 'application/json',
-              responseSchema: {
+        const skillGapSchema = {
+          type: Type.OBJECT,
+          properties: {
+            readiness: {
+              type: Type.OBJECT,
+              properties: {
+                totalIdentifiedSkills: { type: Type.INTEGER },
+                matchedSkillsCount: { type: Type.INTEGER },
+                partialSkillsCount: { type: Type.INTEGER },
+                missingSkillsCount: { type: Type.INTEGER },
+                readinessScore: { type: Type.INTEGER },
+                readinessLevel: { type: Type.STRING },
+                calculationFormula: { type: Type.STRING },
+                summaryText: { type: Type.STRING },
+                highPriorityGaps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: [
+                'totalIdentifiedSkills',
+                'matchedSkillsCount',
+                'partialSkillsCount',
+                'missingSkillsCount',
+                'readinessScore',
+                'readinessLevel',
+                'calculationFormula',
+                'summaryText',
+                'highPriorityGaps',
+              ],
+            },
+            matchedSkills: {
+              type: Type.ARRAY,
+              items: {
                 type: Type.OBJECT,
                 properties: {
-                  readiness: {
-                    type: Type.OBJECT,
-                    properties: {
-                      totalIdentifiedSkills: { type: Type.INTEGER },
-                      matchedSkillsCount: { type: Type.INTEGER },
-                      partialSkillsCount: { type: Type.INTEGER },
-                      missingSkillsCount: { type: Type.INTEGER },
-                      readinessScore: { type: Type.INTEGER },
-                      readinessLevel: { type: Type.STRING },
-                      calculationFormula: { type: Type.STRING },
-                      summaryText: { type: Type.STRING },
-                      highPriorityGaps: {
-                        type: Type.ARRAY,
-                        items: { type: Type.STRING },
-                      },
-                    },
-                    required: [
-                      'totalIdentifiedSkills',
-                      'matchedSkillsCount',
-                      'partialSkillsCount',
-                      'missingSkillsCount',
-                      'readinessScore',
-                      'readinessLevel',
-                      'calculationFormula',
-                      'summaryText',
-                      'highPriorityGaps',
-                    ],
-                  },
-                  matchedSkills: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        skill: { type: Type.STRING },
-                        status: { type: Type.STRING },
-                        importance: { type: Type.STRING },
-                        category: { type: Type.STRING },
-                        whyItMatters: { type: Type.STRING },
-                        resumeEvidence: { type: Type.STRING },
-                        suggestedAction: { type: Type.STRING },
-                      },
-                      required: [
-                        'skill',
-                        'status',
-                        'importance',
-                        'whyItMatters',
-                        'resumeEvidence',
-                        'suggestedAction',
-                      ],
-                    },
-                  },
-                  partiallyMatchedSkills: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        skill: { type: Type.STRING },
-                        status: { type: Type.STRING },
-                        importance: { type: Type.STRING },
-                        category: { type: Type.STRING },
-                        whyItMatters: { type: Type.STRING },
-                        resumeEvidence: { type: Type.STRING },
-                        suggestedAction: { type: Type.STRING },
-                      },
-                      required: ['skill', 'status', 'importance', 'whyItMatters', 'suggestedAction'],
-                    },
-                  },
-                  missingSkills: {
+                  skill: { type: Type.STRING },
+                  status: { type: Type.STRING },
+                  importance: { type: Type.STRING },
+                  category: { type: Type.STRING },
+                  whyItMatters: { type: Type.STRING },
+                  resumeEvidence: { type: Type.STRING },
+                  suggestedAction: { type: Type.STRING },
+                },
+                required: [
+                  'skill',
+                  'status',
+                  'importance',
+                  'whyItMatters',
+                  'resumeEvidence',
+                  'suggestedAction',
+                ],
+              },
+            },
+            partiallyMatchedSkills: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  skill: { type: Type.STRING },
+                  status: { type: Type.STRING },
+                  importance: { type: Type.STRING },
+                  category: { type: Type.STRING },
+                  whyItMatters: { type: Type.STRING },
+                  resumeEvidence: { type: Type.STRING },
+                  suggestedAction: { type: Type.STRING },
+                },
+                required: ['skill', 'status', 'importance', 'whyItMatters', 'suggestedAction'],
+              },
+            },
+            missingSkills: {
                     type: Type.ARRAY,
                     items: {
                       type: Type.OBJECT,
@@ -359,23 +358,26 @@ ${candidateResumeText}
                     },
                   },
                 },
-                required: [
-                  'readiness',
-                  'matchedSkills',
-                  'partiallyMatchedSkills',
-                  'missingSkills',
-                  'roadmapStages',
-                ],
-              },
-            },
-          });
-        };
+              required: [
+                'readiness',
+                'matchedSkills',
+                'partiallyMatchedSkills',
+                'missingSkills',
+                'roadmapStages',
+              ],
+            };
 
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), 50000)
-        );
-
-        const aiResponse = await Promise.race([geminiCall(), timeoutPromise]);
+        const { response: aiResponse } = await executeGeminiJsonWithFallback({
+          requestId,
+          contents: userPrompt,
+          systemInstruction,
+          responseSchema: skillGapSchema,
+          temperature: 0.25,
+          maxOutputTokens: 3200,
+          onRetry: () => {
+            metrics.geminiRetries++;
+          },
+        });
         const responseText = aiResponse?.text;
 
         if (responseText) {
@@ -384,7 +386,7 @@ ${candidateResumeText}
       } catch (geminiErr) {
         console.warn(
           '[ResumeAI Server] Gemini skill gap error, falling back to deterministic engine:',
-          geminiErr
+          geminiErr instanceof Error ? geminiErr.message : 'Unknown error'
         );
       }
     }

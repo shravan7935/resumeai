@@ -61,7 +61,21 @@ export async function extractPdfText(file: File): Promise<ExtractionResult> {
     const pdf = await loadingTask.promise;
     const numPages = pdf.numPages;
 
+    const destroyPdf = async () => {
+      try {
+        const destroyable = pdf as unknown as { destroy?: () => Promise<void> };
+        if (typeof destroyable?.destroy === 'function') {
+          await destroyable.destroy();
+        } else if (typeof loadingTask?.destroy === 'function') {
+          await loadingTask.destroy();
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
     if (numPages === 0) {
+      await destroyPdf();
       return {
         success: false,
         text: '',
@@ -70,34 +84,50 @@ export async function extractPdfText(file: File): Promise<ExtractionResult> {
       };
     }
 
+    if (numPages > 40) {
+      await destroyPdf();
+      return {
+        success: false,
+        text: '',
+        characterCount: 0,
+        error: `This PDF has ${numPages} pages, which exceeds the 40-page limit. Please upload a shorter resume.`,
+      };
+    }
+
     const pageTexts: string[] = [];
 
-    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-      const page = await pdf.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      
-      // Assemble items with space / line break consideration
-      let lastY: number | null = null;
-      let pageString = '';
+    try {
+      for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const textContent = await page.getTextContent();
 
-      for (const item of textContent.items) {
-        if ('str' in item) {
-          const currentY = 'transform' in item && Array.isArray(item.transform) ? item.transform[5] : null;
-          
-          if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 6) {
-            pageString += '\n' + item.str;
-          } else if (pageString.length > 0 && !pageString.endsWith(' ') && !item.str.startsWith(' ')) {
-            pageString += ' ' + item.str;
-          } else {
-            pageString += item.str;
+        // Assemble items with space / line break consideration
+        let lastY: number | null = null;
+        let pageString = '';
+
+        for (const item of textContent.items) {
+          if ('str' in item) {
+            const currentY = 'transform' in item && Array.isArray(item.transform) ? item.transform[5] : null;
+
+            if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 6) {
+              pageString += '\n' + item.str;
+            } else if (pageString.length > 0 && !pageString.endsWith(' ') && !item.str.startsWith(' ')) {
+              pageString += ' ' + item.str;
+            } else {
+              pageString += item.str;
+            }
+            lastY = currentY;
           }
-          lastY = currentY;
         }
-      }
 
-      if (pageString.trim()) {
-        pageTexts.push(pageString.trim());
+        if (pageString.trim()) {
+          pageTexts.push(pageString.trim());
+        }
+
+        page.cleanup?.();
       }
+    } finally {
+      await destroyPdf();
     }
 
     const fullRawText = pageTexts.join('\n\n');

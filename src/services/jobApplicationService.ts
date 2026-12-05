@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
   JobApplication,
   JobApplicationCreateInput,
@@ -147,38 +148,14 @@ export async function getUserJobApplications(limitCount: number = 100): Promise<
     applications.forEach((app) => saveLocalJobApplication(currentUser.uid, app));
     return applications;
   } catch (err) {
-    console.warn('[JobApplicationService] Firestore query with composite order fallback:', err);
-    try {
-      const fallbackQuery = query(
-        collection(db, 'jobApplications'),
-        where('userId', '==', currentUser.uid),
-        limit(effectiveLimit)
+    const classified = logFirestoreDiagnostic('JobApplicationService.getJobApplications', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new JobApplicationError(classified.userMessage, classified.httpStatus),
+        err
       );
-
-      const snapshot = await getDocs(fallbackQuery);
-      const applications: JobApplication[] = [];
-
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data() as JobApplication;
-        applications.push({
-          ...data,
-          id: docSnap.id,
-        });
-      });
-
-      // In-memory sort by updatedAt descending
-      applications.sort((a, b) => {
-        const timeA = new Date((a.updatedAt as string) || (a.createdAt as string) || 0).getTime();
-        const timeB = new Date((b.updatedAt as string) || (b.createdAt as string) || 0).getTime();
-        return timeB - timeA;
-      });
-
-      applications.forEach((app) => saveLocalJobApplication(currentUser.uid, app));
-      return applications;
-    } catch (fallbackErr) {
-      console.warn('[JobApplicationService] Firestore query failed, falling back to localStore:', fallbackErr);
-      return getLocalJobApplications(currentUser.uid);
     }
+    return getLocalJobApplications(currentUser.uid);
   }
 }
 
@@ -207,7 +184,13 @@ export async function getJobApplicationById(id: string): Promise<JobApplication 
       }
     }
   } catch (err) {
-    console.warn('[JobApplicationService] Firestore getDoc failed, checking localStore:', err);
+    const classified = logFirestoreDiagnostic('JobApplicationService.getJobApplicationById', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new JobApplicationError(classified.userMessage, classified.httpStatus),
+        err
+      );
+    }
   }
 
   const locals = getLocalJobApplications(currentUser.uid);
@@ -298,8 +281,11 @@ export async function createJobApplication(
       saveLocalJobApplication(userId, newApplication);
       return newApplication;
     } catch (err) {
-      console.error('[JobApplicationService] Firestore setDoc failed:', err);
-      throw new JobApplicationError('Failed to save job application to cloud storage.', 500);
+      const classified = logFirestoreDiagnostic('JobApplicationService.createJobApplication', err);
+      throw withErrorCause(
+        new JobApplicationError(classified.userMessage, classified.httpStatus),
+        err
+      );
     }
   }
 

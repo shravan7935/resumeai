@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { JobMatchInput, JobMatchResult } from '../types';
 import {
   saveLocalJobMatch,
@@ -205,62 +206,12 @@ export async function getUserJobMatches(
       return matches;
     }
   } catch (err) {
-    console.warn('Job match query with composite ordering fallback:', err);
-    let fallbackTimer: NodeJS.Timeout | undefined;
-    const fallbackTimeoutPromise = new Promise<never>((_, reject) => {
-      fallbackTimer = setTimeout(
-        () => reject(new Error('Job matches fallback query timed out')),
-        timeoutMs
+    const classified = logFirestoreDiagnostic('JobMatchService.getUserJobMatches', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new JobMatchError(classified.userMessage, classified.httpStatus),
+        err
       );
-    });
-
-    try {
-      const fallbackQuery = query(
-        collection(db, 'jobMatches'),
-        where('userId', '==', currentUser.uid)
-      );
-
-      const snapshot = (await Promise.race([getDocs(fallbackQuery), fallbackTimeoutPromise])) as any;
-      const matches: JobMatchResult[] = [];
-
-      if (snapshot && typeof snapshot.forEach === 'function') {
-        snapshot.forEach((docSnap: any) => {
-          if (!docSnap || (typeof docSnap.exists === 'function' && !docSnap.exists())) return;
-          const data = docSnap.data() as JobMatchResult;
-          if (data && typeof data === 'object') {
-            matches.push({
-              ...data,
-              id: docSnap.id,
-            });
-          }
-        });
-      }
-
-      // Sort by createdAt descending in memory
-      matches.sort((a, b) => {
-        const timeA =
-          a.createdAt &&
-          typeof a.createdAt === 'object' &&
-          'toMillis' in (a.createdAt as { toMillis: () => number })
-            ? (a.createdAt as { toMillis: () => number }).toMillis()
-            : new Date(String(a.createdAt || 0)).getTime();
-        const timeB =
-          b.createdAt &&
-          typeof b.createdAt === 'object' &&
-          'toMillis' in (b.createdAt as { toMillis: () => number })
-            ? (b.createdAt as { toMillis: () => number }).toMillis()
-            : new Date(String(b.createdAt || 0)).getTime();
-        return timeB - timeA;
-      });
-
-      if (matches.length > 0) {
-        matches.forEach((m) => saveLocalJobMatch(currentUser.uid, m));
-        return matches.slice(0, effectiveLimit);
-      }
-    } catch (fallbackErr) {
-      console.warn('Error fetching user job matches from Firestore:', fallbackErr);
-    } finally {
-      if (fallbackTimer) clearTimeout(fallbackTimer);
     }
   } finally {
     if (timer) clearTimeout(timer);

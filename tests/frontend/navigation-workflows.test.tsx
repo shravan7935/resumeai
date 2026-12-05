@@ -275,7 +275,29 @@ describe('Frontend Navigation & Workflow Verifications', () => {
       );
 
       expect(screen.getByRole('link', { name: /analyze resume free/i })).toHaveAttribute('href', '/analyze');
-      expect(screen.getByRole('link', { name: /go to app/i })).toHaveAttribute('href', '/dashboard');
+      const goToAppLink = screen.getByRole('link', { name: /go to app/i });
+      expect(goToAppLink).toHaveAttribute('href', '/dashboard');
+      expect(goToAppLink.className).not.toContain('xs:');
+      expect(screen.getByRole('button', { name: /sign out/i })).toBeInTheDocument();
+    });
+
+    it('keeps Sign In and Explore Demo visible on desktop without non-standard xs breakpoints', () => {
+      vi.mocked(AuthContextModule.useAuth).mockReturnValue(unauthenticatedAuthMock as any);
+
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <ToastProvider>
+            <AppRoutes />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      const signInLink = screen.getByRole('link', { name: /^sign in$/i });
+      const demoLink = screen.getByRole('link', { name: /^explore demo$/i });
+      expect(signInLink).toHaveAttribute('href', '/login');
+      expect(demoLink).toHaveAttribute('href', '/demo');
+      expect(signInLink.className).not.toContain('xs:');
+      expect(demoLink.className).not.toContain('xs:');
     });
 
     it('scrolls to #features and #how-it-works when clicked on landing page and when navigated from another route', async () => {

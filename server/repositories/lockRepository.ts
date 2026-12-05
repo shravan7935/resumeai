@@ -78,7 +78,7 @@ export class LockRepository {
     const useRemote = options?.forceRemote || shouldUseRemoteFirestore(idToken);
 
     if (useRemote) {
-      const authToken = await resolveAuthToken(idToken);
+      const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
       if (authToken) {
         const remoteAcquired = await this.acquireFirestoreLock(
           docId,
@@ -205,7 +205,7 @@ export class LockRepository {
       shouldUseRemoteFirestore(idToken);
 
     if (!useRemote) return;
-    const authToken = await resolveAuthToken(idToken);
+    const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
     if (!authToken) return;
 
     const docId = toSafeDocId(lockKey);

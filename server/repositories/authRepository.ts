@@ -2,12 +2,17 @@ import { getServerConfig } from '../config/env';
 import { UserNotificationProfile } from '../types';
 import { unmarshalFirestoreDoc } from '../utils/firestoreMarshal';
 import { analysisCacheRepository } from './analysisCacheRepository';
-import { resolveAuthToken } from './firestoreClient';
+import {
+  getServiceAccountAccessToken,
+  resetServiceAccountTokenCache,
+  resolveAuthToken,
+} from './firestoreClient';
 
 export interface VerifiedSessionInfo {
   uid: string;
   email?: string;
   displayName?: string;
+  emailVerified?: boolean;
 }
 
 /**
@@ -31,43 +36,96 @@ export async function verifyFirebaseSession(idToken: string): Promise<VerifiedSe
   }
 
   const cfg = getServerConfig();
-  if (!cfg.firebaseApiKey) {
-    console.error('[ResumeAI Auth] Server configuration error: FIREBASE_API_KEY is not configured.');
+  const saToken =
+    cfg.firebaseProjectId && cfg.firebaseServiceAccountJson
+      ? await getServiceAccountAccessToken()
+      : null;
+
+  if (!saToken && !cfg.firebaseApiKey) {
+    console.error(
+      '[ResumeAI Auth] Server configuration error: neither Firebase service account nor FIREBASE_API_KEY is configured.'
+    );
     return null;
   }
 
   try {
-    const response = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${cfg.firebaseApiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: trimmedToken }),
-        signal: AbortSignal.timeout(8000),
+    let response: Response;
+    if (saToken) {
+      response = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects/${cfg.firebaseProjectId}/accounts:lookup`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${saToken}`,
+          },
+          body: JSON.stringify({ idToken: trimmedToken }),
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+
+      if (response.status === 401) {
+        resetServiceAccountTokenCache();
+        const refreshed = await getServiceAccountAccessToken();
+        if (refreshed && refreshed !== saToken) {
+          response = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/projects/${cfg.firebaseProjectId}/accounts:lookup`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${refreshed}`,
+              },
+              body: JSON.stringify({ idToken: trimmedToken }),
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+        }
       }
-    );
+    } else {
+      response = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${cfg.firebaseApiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: trimmedToken }),
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+    }
 
     if (!response.ok) {
       return null;
     }
 
     const data = (await response.json()) as {
-      users?: Array<{ localId?: string; email?: string; displayName?: string }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        displayName?: string;
+        emailVerified?: boolean;
+        disabled?: boolean;
+      }>;
     };
+    const userRecord = data?.users && Array.isArray(data.users) ? data.users[0] : undefined;
     if (
-      data?.users &&
-      Array.isArray(data.users) &&
-      data.users.length > 0 &&
-      typeof data.users[0]?.localId === 'string' &&
-      data.users[0].localId.trim()
+      userRecord &&
+      typeof userRecord.localId === 'string' &&
+      userRecord.localId.trim()
     ) {
+      if (userRecord.disabled === true) {
+        return null;
+      }
       return {
-        uid: data.users[0].localId.trim(),
-        email: typeof data.users[0].email === 'string' ? data.users[0].email.trim() : undefined,
+        uid: userRecord.localId.trim(),
+        email: typeof userRecord.email === 'string' ? userRecord.email.trim() : undefined,
         displayName:
-          typeof data.users[0].displayName === 'string'
-            ? data.users[0].displayName.trim()
+          typeof userRecord.displayName === 'string'
+            ? userRecord.displayName.trim()
             : undefined,
+        ...(typeof userRecord.emailVerified === 'boolean'
+          ? { emailVerified: userRecord.emailVerified }
+          : {}),
       };
     }
     return null;
@@ -323,7 +381,7 @@ export async function getUserNotificationProfile(
   if (!uid) return null;
 
   const cfg = getServerConfig();
-  const authToken = await resolveAuthToken(idToken);
+  const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
 
   if (authToken && cfg.firebaseProjectId) {
     try {

@@ -47,6 +47,7 @@ export function cleanExtractedText(rawText: string): string {
  * Extracts text from a PDF buffer using pdfjs-dist in Node.js
  */
 export async function extractTextFromPdfBuffer(buffer: Buffer | Uint8Array): Promise<ExtractedResume> {
+  let pdfDocument: any = null;
   try {
     const uint8Array = new Uint8Array(buffer.length);
     uint8Array.set(buffer);
@@ -56,7 +57,7 @@ export async function extractTextFromPdfBuffer(buffer: Buffer | Uint8Array): Pro
       useSystemFonts: true,
     });
 
-    const pdfDocument = await loadingTask.promise;
+    pdfDocument = await loadingTask.promise;
     const pageCount = pdfDocument.numPages;
 
     if (pageCount === 0) {
@@ -66,35 +67,48 @@ export async function extractTextFromPdfBuffer(buffer: Buffer | Uint8Array): Pro
       );
     }
 
+    if (pageCount > 40) {
+      throw new ResumeExtractionError(
+        'The uploaded PDF exceeds the maximum supported limit of 40 pages. Please upload a concise resume.',
+        'PDF_TOO_MANY_PAGES'
+      );
+    }
+
     const pageTexts: string[] = [];
 
     for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
       const page = await pdfDocument.getPage(pageNum);
-      const textContent = await page.getTextContent();
+      try {
+        const textContent = await page.getTextContent();
 
-      let lastY: number | null = null;
-      let pageString = '';
+        let lastY: number | null = null;
+        let pageString = '';
 
-      for (const item of textContent.items) {
-        if ('str' in item && typeof item.str === 'string') {
-          const currentY =
-            'transform' in item && Array.isArray(item.transform)
-              ? item.transform[5]
-              : null;
+        for (const item of textContent.items) {
+          if ('str' in item && typeof item.str === 'string') {
+            const currentY =
+              'transform' in item && Array.isArray(item.transform)
+                ? item.transform[5]
+                : null;
 
-          if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 6) {
-            pageString += '\n' + item.str;
-          } else if (pageString.length > 0 && !pageString.endsWith(' ') && !item.str.startsWith(' ')) {
-            pageString += ' ' + item.str;
-          } else {
-            pageString += item.str;
+            if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 6) {
+              pageString += '\n' + item.str;
+            } else if (pageString.length > 0 && !pageString.endsWith(' ') && !item.str.startsWith(' ')) {
+              pageString += ' ' + item.str;
+            } else {
+              pageString += item.str;
+            }
+            lastY = currentY;
           }
-          lastY = currentY;
         }
-      }
 
-      if (pageString.trim()) {
-        pageTexts.push(pageString.trim());
+        if (pageString.trim()) {
+          pageTexts.push(pageString.trim());
+        }
+      } finally {
+        if (typeof page.cleanup === 'function') {
+          page.cleanup();
+        }
       }
     }
 
@@ -129,6 +143,10 @@ export async function extractTextFromPdfBuffer(buffer: Buffer | Uint8Array): Pro
       `Unable to extract text from PDF: ${msg}`,
       'PDF_PARSE_ERROR'
     );
+  } finally {
+    if (pdfDocument && typeof pdfDocument.destroy === 'function') {
+      await pdfDocument.destroy().catch(() => {});
+    }
   }
 }
 

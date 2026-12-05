@@ -1,5 +1,4 @@
 import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
@@ -50,34 +49,28 @@ export const Modal: React.FC<ModalProps> = ({
     '4xl': 'max-w-4xl',
   };
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-          {/* Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            onClick={onClose}
-            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
-            aria-hidden="true"
-          />
+  if (!isOpen) {
+    return null;
+  }
 
-          {/* Modal Container */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={{ duration: 0.2, ease: 'easeOut' }}
-            role="dialog"
-            aria-modal="true"
-            className={cn(
-              'relative w-full max-h-[calc(100dvh-2rem)] flex flex-col bg-white rounded-2xl shadow-xl border border-slate-200/80 overflow-hidden z-10 my-auto',
-              maxWidthClasses[maxWidth]
-            )}
-          >
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+      {/* Backdrop */}
+      <div
+        onClick={onClose}
+        className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity duration-200"
+        aria-hidden="true"
+      />
+
+      {/* Modal Container */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={cn(
+          'relative w-full max-h-[calc(100dvh-2rem)] flex flex-col bg-white rounded-2xl shadow-xl border border-slate-200/80 overflow-hidden z-10 my-auto transition-all duration-200',
+          maxWidthClasses[maxWidth]
+        )}
+      >
             {/* Header */}
             {(title || showCloseButton) && (
               <div className="shrink-0 flex items-start justify-between p-4 sm:p-6 border-b border-slate-100">
@@ -113,10 +106,8 @@ export const Modal: React.FC<ModalProps> = ({
                 {footer}
               </div>
             )}
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };
 

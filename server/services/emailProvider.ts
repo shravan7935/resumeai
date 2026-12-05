@@ -24,7 +24,15 @@ export class ConfiguredEmailProvider implements EmailProviderAdapter {
     const cfg = getServerConfig();
     if (cfg.emailProvider === 'resend') return Boolean(cfg.resendApiKey);
     if (cfg.emailProvider === 'sendgrid') return Boolean(cfg.sendgridApiKey);
-    if (cfg.emailProvider === 'webhook') return Boolean(cfg.emailWebhookUrl);
+    if (cfg.emailProvider === 'webhook') {
+      if (!cfg.emailWebhookUrl) return false;
+      try {
+        const parsed = new URL(cfg.emailWebhookUrl);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 

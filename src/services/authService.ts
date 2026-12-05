@@ -18,8 +18,6 @@ import {
   browserSessionPersistence,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { ref as storageRef, deleteObject, listAll, StorageReference } from 'firebase/storage';
-import { storage } from '../lib/firebase/storage';
 import { auth, googleProvider, formatAuthError } from '../lib/firebase/auth';
 import { ensureUserProfile, getUserProfile, updateUserProfile, deleteUserData } from './userService';
 import { getUserResumes } from './resumeService';
@@ -398,15 +396,19 @@ let isDeletingAccountInFlight = false;
  * Gracefully ignores 404 (already deleted) objects and tracks real deletion errors.
  */
 async function deleteStorageFolderRecursively(
-  folderRef: StorageReference
+  folderRef: any,
+  storageApi: {
+    listAll: (ref: any) => Promise<{ items: any[]; prefixes: any[] }>;
+    deleteObject: (ref: any) => Promise<void>;
+  }
 ): Promise<{ deleted: number; errors: string[] }> {
   let deleted = 0;
   const errors: string[] = [];
   try {
-    const listResult = await listAll(folderRef);
+    const listResult = await storageApi.listAll(folderRef);
     for (const itemRef of listResult.items) {
       try {
-        await deleteObject(itemRef);
+        await storageApi.deleteObject(itemRef);
         deleted++;
       } catch (err: any) {
         if (err?.code !== 'storage/object-not-found') {
@@ -415,7 +417,7 @@ async function deleteStorageFolderRecursively(
       }
     }
     for (const subPrefix of listResult.prefixes) {
-      const subResult = await deleteStorageFolderRecursively(subPrefix);
+      const subResult = await deleteStorageFolderRecursively(subPrefix, storageApi);
       deleted += subResult.deleted;
       errors.push(...subResult.errors);
     }
@@ -502,15 +504,27 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
       console.warn('[ResumeAI Cleanup] Note getting ID token:', tokenErr);
     }
 
-    // 4. Delete cloud storage resume files (fail-closed tracking)
+    // 4. Delete legacy Firebase Storage resume files if any (Spark-tolerant when none exist)
     const storageErrors: string[] = [];
     let deletedStorageCount = 0;
+    let hasLegacyFirebaseStorageFiles = false;
+    let hasBackendStoredFiles = false;
 
-    // A. Query user's known resumes for explicit storagePath cleanup
+    const [{ ref: storageRef, deleteObject, listAll }, { storage }] = await Promise.all([
+      import('firebase/storage'),
+      import('../lib/firebase/storage'),
+    ]);
+
+    // A. Query user's known resumes for explicit legacy storagePath cleanup
     try {
-      const userResumes = await getUserResumes(true);
+      const userResumes = await getUserResumes(true, { forceRefresh: true });
       for (const r of userResumes) {
+        if (r.storageProvider === 'backend_fs' || r.storageKey) {
+          hasBackendStoredFiles = true;
+          continue; // Cleaned up by DELETE /api/account below
+        }
         if (r.storagePath) {
+          hasLegacyFirebaseStorageFiles = true;
           try {
             const fileRef = storageRef(storage, r.storagePath);
             await deleteObject(fileRef);
@@ -528,17 +542,22 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
       storageErrors.push('Failed to query resumes for storage cleanup.');
     }
 
-    // B. Directory traversal cleanup under users/${userId}/resumes
+    // B & C. Directory traversal cleanup only needed if Firebase Storage is active / legacy files exist
     const modernRef = storageRef(storage, `users/${userId}/resumes`);
-    const modernResult = await deleteStorageFolderRecursively(modernRef);
+    const modernResult = await deleteStorageFolderRecursively(modernRef, { listAll, deleteObject });
     deletedStorageCount += modernResult.deleted;
-    storageErrors.push(...modernResult.errors);
+    if (hasLegacyFirebaseStorageFiles) {
+      storageErrors.push(...modernResult.errors);
+    } else if (modernResult.errors.length > 0) {
+      console.warn('[ResumeAI Cleanup] Ignoring Spark unavailable Storage warning on empty/migrated account.');
+    }
 
-    // C. Directory traversal cleanup under legacy resumes/${userId} if present
     const legacyRef = storageRef(storage, `resumes/${userId}`);
-    const legacyResult = await deleteStorageFolderRecursively(legacyRef);
+    const legacyResult = await deleteStorageFolderRecursively(legacyRef, { listAll, deleteObject });
     deletedStorageCount += legacyResult.deleted;
-    storageErrors.push(...legacyResult.errors);
+    if (hasLegacyFirebaseStorageFiles) {
+      storageErrors.push(...legacyResult.errors);
+    }
 
     // 5. Delete Firestore documents and user record
     const firestoreResult = await deleteUserData(userId);
@@ -554,7 +573,7 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
       throw new Error(`Cloud storage cleanup incomplete: ${errorDetails}. Account deletion was aborted to allow retry.`);
     }
 
-    // 7. Purge server-side session and cache entries
+    // 7. Purge server-side private resume files, session, and cache entries
     if (idToken) {
       try {
         const serverRes = await fetch('/api/account', {
@@ -564,9 +583,17 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
           },
         });
         if (!serverRes.ok && serverRes.status !== 404) {
+          if (hasBackendStoredFiles) {
+            throw new Error(`Private resume storage purge failed (HTTP ${serverRes.status}). Account deletion aborted.`);
+          }
           console.warn(`[ResumeAI Cleanup] Server cache purge returned status ${serverRes.status}`);
         }
       } catch (serverErr) {
+        if (hasBackendStoredFiles) {
+          throw serverErr instanceof Error
+            ? serverErr
+            : new Error('Private resume storage purge failed. Account deletion aborted.');
+        }
         console.warn('[ResumeAI Cleanup] Server session purge network note:', serverErr);
       }
     }

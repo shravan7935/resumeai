@@ -9,12 +9,14 @@ import {
 } from '../../src/services/markdownReportGenerator';
 import { normalizeReportData, sanitizeFilename } from '../../src/utils/reportFormatter';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import { getAuthenticatedAnalysis } from '../repositories/authRepository';
 import { recordMetricError } from '../utils/metrics';
 
 async function validateAndLoadOwnedAnalysis(
   req: AuthenticatedRequest,
-  res: Response
+  res: Response,
+  bucket: 'export_pdf' | 'read' = 'read'
 ): Promise<{ analysisId: string; rawAnalysis: any } | null> {
   const requestId = req.requestId || crypto.randomUUID();
   const analysisId = req.params.id;
@@ -36,9 +38,16 @@ async function validateAndLoadOwnedAnalysis(
   const auth = await authenticateBearerRequest(req, res, {
     missingHeaderMessage: 'Authentication required to export analysis report.',
     invalidTokenMessage: 'Invalid or expired authentication token.',
-    allowQueryToken: true,
   });
   if (!auth) return null;
+
+  const allowed = await enforceAuthenticatedRateLimit(req, res, {
+    bucket,
+    uid: auth.uid,
+    idToken: auth.idToken,
+    message: 'Too many report export requests. Please try again shortly.',
+  });
+  if (!allowed) return null;
 
   const { exists, owned, data: rawAnalysis } = await getAuthenticatedAnalysis(
     analysisId,
@@ -75,7 +84,7 @@ export async function exportAnalysisPdf(
   res: Response
 ): Promise<Response | void> {
   const requestId = req.requestId || crypto.randomUUID();
-  const loaded = await validateAndLoadOwnedAnalysis(req, res);
+  const loaded = await validateAndLoadOwnedAnalysis(req, res, 'export_pdf');
   if (!loaded) return;
 
   try {
@@ -110,7 +119,7 @@ export async function exportAnalysisMarkdown(
   res: Response
 ): Promise<Response | void> {
   const requestId = req.requestId || crypto.randomUUID();
-  const loaded = await validateAndLoadOwnedAnalysis(req, res);
+  const loaded = await validateAndLoadOwnedAnalysis(req, res, 'export_pdf');
   if (!loaded) return;
 
   try {
@@ -145,7 +154,7 @@ export async function exportAnalysisSummary(
 ): Promise<Response | void> {
   const requestId = req.requestId || crypto.randomUUID();
   const exportType = (req.query.type as string) || 'action-plan';
-  const loaded = await validateAndLoadOwnedAnalysis(req, res);
+  const loaded = await validateAndLoadOwnedAnalysis(req, res, 'export_pdf');
   if (!loaded) return;
 
   try {

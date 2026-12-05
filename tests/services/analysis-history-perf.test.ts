@@ -327,4 +327,118 @@ describe('Analysis History Performance & Caching Engine', () => {
 
     expect(duration).toBeLessThan(1500); // Does not hang for 8000ms
   });
+
+  describe('Phase 7 — Server-Side Ordering, Pagination & UID Isolation', () => {
+    it('constructs UID-scoped Firestore query with orderBy(createdAt, desc) and limit(effectiveLimit)', async () => {
+      vi.mocked(firestoreMock.getDocs).mockResolvedValueOnce({
+        forEach: () => {},
+      } as any);
+      vi.spyOn(localStoreModule, 'getLocalAnalyses').mockReturnValueOnce([]);
+
+      await getUserAnalyses(20, { forceRefresh: true });
+
+      expect(firestoreMock.where).toHaveBeenCalledWith('userId', '==', mockUserA.uid);
+      expect(firestoreMock.orderBy).toHaveBeenCalledWith('createdAt', 'desc');
+      expect(firestoreMock.limit).toHaveBeenCalledWith(20);
+    });
+
+    it('returns the newest 20 records ordered newest-to-oldest when user has more than 20 analyses', async () => {
+      const all25: Analysis[] = Array.from({ length: 25 }, (_, i) => ({
+        ...sampleAnalysis1,
+        id: `analysis-day-${String(i + 1).padStart(2, '0')}`,
+        createdAt: new Date(Date.UTC(2026, 0, i + 1, 12, 0, 0)).toISOString(),
+        updatedAt: new Date(Date.UTC(2026, 0, i + 1, 12, 0, 0)).toISOString(),
+      }));
+
+      // Simulate Firestore honoring orderBy('createdAt', 'desc') + limit(20)
+      let capturedLimit = 20;
+      vi.mocked(firestoreMock.limit).mockImplementation((n: number) => {
+        capturedLimit = n;
+        return { type: 'limit', n } as any;
+      });
+      vi.mocked(firestoreMock.getDocs).mockImplementation(async () => {
+        const sortedDesc = [...all25].sort(
+          (a, b) => extractAnalysisTimestamp(b.createdAt) - extractAnalysisTimestamp(a.createdAt)
+        );
+        const sliced = sortedDesc.slice(0, capturedLimit);
+        return {
+          forEach: (cb: (doc: any) => void) => {
+            sliced.forEach((item) => cb({ id: item.id, data: () => item }));
+          },
+        } as any;
+      });
+
+      const results = await getUserAnalyses(20, { forceRefresh: true });
+      expect(results).toHaveLength(20);
+      expect(results[0].id).toBe('analysis-day-25');
+      expect(results[19].id).toBe('analysis-day-06');
+      expect(results.some((r) => r.id === 'analysis-day-01')).toBe(false);
+    });
+
+    it('excludes records belonging to another user even if unexpectedly returned by mock/storage', async () => {
+      const foreignDoc: Analysis = {
+        ...sampleAnalysis1,
+        id: 'foreign-analysis-999',
+        userId: mockUserB.uid,
+      };
+      vi.mocked(firestoreMock.getDocs).mockResolvedValueOnce({
+        forEach: (cb: (doc: any) => void) => {
+          cb({ id: sampleAnalysis1.id, data: () => sampleAnalysis1 });
+          cb({ id: foreignDoc.id, data: () => foreignDoc });
+        },
+      } as any);
+
+      const results = await getUserAnalyses(20, { forceRefresh: true });
+      expect(results.map((r) => r.id)).toEqual([sampleAnalysis1.id]);
+    });
+
+    it('handles empty history and missing or invalid createdAt timestamps safely', async () => {
+      vi.mocked(firestoreMock.getDocs).mockResolvedValueOnce({
+        forEach: () => {},
+      } as any);
+      vi.spyOn(localStoreModule, 'getLocalAnalyses').mockReturnValueOnce([]);
+
+      const emptyRes = await getUserAnalyses(20, { forceRefresh: true });
+      expect(emptyRes).toEqual([]);
+
+      const missingTs: Analysis = { ...sampleAnalysis2, id: 'missing-ts', createdAt: undefined };
+      const validTs: Analysis = { ...sampleAnalysis1, id: 'valid-ts' };
+      vi.mocked(firestoreMock.getDocs).mockResolvedValueOnce({
+        forEach: (cb: (doc: any) => void) => {
+          cb({ id: missingTs.id, data: () => missingTs });
+          cb({ id: validTs.id, data: () => validTs });
+        },
+      } as any);
+
+      const ordered = await getUserAnalyses(20, { forceRefresh: true });
+      expect(ordered.map((a) => a.id)).toEqual(['valid-ts', 'missing-ts']);
+    });
+
+    it('preserves pagination limits cleanly without serving truncated smaller-limit caches', async () => {
+      let getDocsCalls = 0;
+      vi.mocked(firestoreMock.getDocs).mockImplementation(async () => {
+        getDocsCalls++;
+        return {
+          forEach: (cb: (doc: any) => void) => {
+            cb({ id: sampleAnalysis1.id, data: () => sampleAnalysis1 });
+            cb({ id: sampleAnalysis2.id, data: () => sampleAnalysis2 });
+          },
+        } as any;
+      });
+
+      // Smaller limit first (5)
+      await getUserAnalyses(5, { forceRefresh: true });
+      expect(getDocsCalls).toBe(1);
+
+      // Larger limit (50) must re-query Firestore rather than truncating to requestedLimit=5 cache
+      const expanded = await getUserAnalyses(50);
+      expect(getDocsCalls).toBe(2);
+      expect(expanded).toHaveLength(2);
+
+      // Subsequent smaller limit (10 <= 50) hits the 50-limit cache
+      const subset = await getUserAnalyses(10);
+      expect(getDocsCalls).toBe(2);
+      expect(subset).toHaveLength(2);
+    });
+  });
 });

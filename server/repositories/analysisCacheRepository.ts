@@ -50,7 +50,7 @@ export class AnalysisCacheRepository {
     this.store.set(cacheKey, entry);
 
     if (options?.forceRemote || shouldUseRemoteFirestore(idToken)) {
-      const authToken = await resolveAuthToken(idToken);
+      const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
       if (authToken) {
         const docId = toSafeDocId(cacheKey);
         const write = buildFirestoreWrite(COLLECTION, docId, {
@@ -92,7 +92,7 @@ export class AnalysisCacheRepository {
     }
 
     if (options?.forceRemote || shouldUseRemoteFirestore(idToken)) {
-      const authToken = await resolveAuthToken(idToken);
+      const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
       if (authToken) {
         const docId = toSafeDocId(cacheKey);
         const remote = await getFirestoreDocument(COLLECTION, docId, authToken);
@@ -156,7 +156,7 @@ export class AnalysisCacheRepository {
     }
 
     if (shouldUseRemoteFirestore(idToken)) {
-      const authToken = await resolveAuthToken(idToken);
+      const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
       if (authToken) {
         const docs = await queryFirestoreByField(COLLECTION, 'userId', uid, authToken, 100);
         for (const doc of docs) {

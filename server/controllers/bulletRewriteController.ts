@@ -3,15 +3,15 @@ import { Response } from 'express';
 import { Type } from '@google/genai';
 import { AcquiredLock, AuthenticatedRequest } from '../types';
 import {
-  callGeminiWithRetry as callGeminiServiceWithRetry,
   classifyGeminiError,
-  getGeminiClient,
-  getGeminiModel,
+  executeGeminiJsonWithFallback,
   normalizeInputText,
   safeParseJson,
+  sanitizePromptDelimiterTags,
+  wrapUntrustedPromptContent,
 } from '../geminiService';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
-import { rateLimitRepository } from '../repositories/rateLimitRepository';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import { lockRepository } from '../repositories/lockRepository';
 import { hashString } from '../utils/crypto';
 import { metrics, recordMetricError } from '../utils/metrics';
@@ -49,16 +49,17 @@ export async function rewriteBulletController(
     const { uid: authenticatedUid, idToken } = auth;
     activeIdToken = idToken;
 
-    if (!(await rateLimitRepository.checkAndRecord(authenticatedUid, idToken))) {
-      return res.status(429).json({
-        success: false,
-        error: {
-          code: 'RATE_LIMIT_EXCEEDED',
-          message:
-            'You have reached the maximum AI requests limit for this hour. Please try again later.',
-        },
-        requestId,
-      });
+    if (
+      !(await enforceAuthenticatedRateLimit(req, res, {
+        bucket: 'ai',
+        uid: authenticatedUid,
+        idToken,
+        errorCode: 'RATE_LIMIT_EXCEEDED',
+        message:
+          'You have reached the maximum AI requests limit for this hour. Please try again later.',
+      }))
+    ) {
+      return res;
     }
 
     const { bullet, targetRole, experienceLevel, jobDescription } = req.body || {};
@@ -150,7 +151,12 @@ export async function rewriteBulletController(
       });
     }
 
-    const ai = getGeminiClient();
+    const safeRole = sanitizePromptDelimiterTags(trimmedTargetRole);
+    const safeExpLevel = sanitizePromptDelimiterTags(trimmedExpLevel);
+    const wrappedJobContext = trimmedJobDesc
+      ? `Target Job Context:\n${wrapUntrustedPromptContent('JOB_CONTEXT', trimmedJobDesc)}`
+      : '';
+    const wrappedBullet = wrapUntrustedPromptContent('CANDIDATE_BULLET', trimmedBullet);
 
     const systemInstruction = `You are an elite corporate technical recruiter, ATS optimization specialist, and executive resume editor.
 Your mission is to rewrite and optimize a single resume bullet point according to Google's XYZ formula:
@@ -171,83 +177,68 @@ CRITICAL INTEGRITY & TRUTHFULNESS RULES:
    - In metricSuggestion, provide concrete, actionable guidance on what real metric the user could measure and insert (e.g., "Consider adding the number of active users, latency decrease in ms, test coverage percentage, or deployment cycle reduction if available").
 5. If the candidate's original bullet DOES contain a measurable metric, preserve and highlight it in formula.measurement and integrate it cleanly into the rewritten bullet.
 6. The rewritten bullet must begin with a strong, active past-tense action verb (e.g. Developed, Engineered, Optimized, Architected).
-7. Return clean structured JSON conforming strictly to the requested schema.`;
+7. Return strictly valid JSON with keys: rewrittenBullet (string), formula ({accomplishment, measurement, method}), improvements (string[]), metricSuggestion (string).`;
 
     const userPrompt = `Please optimize the candidate's resume bullet point according to the XYZ formula.
 
-Target Role: ${trimmedTargetRole}
-Experience Level: ${trimmedExpLevel}
-${trimmedJobDesc ? `Target Job Context:\n<JOB_CONTEXT>\n${trimmedJobDesc}\n</JOB_CONTEXT>` : ''}
+Target Role: ${safeRole}
+Experience Level: ${safeExpLevel}
+${wrappedJobContext}
 
-<CANDIDATE_BULLET>
-${trimmedBullet}
-</CANDIDATE_BULLET>`;
+${wrappedBullet}`;
 
-    const executeAiRewriteCall = async () => {
-      const geminiPromise = ai.models.generateContent({
-        model: getGeminiModel(),
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              rewrittenBullet: {
-                type: Type.STRING,
-                description:
-                  'The polished, high-impact resume bullet point following the XYZ formula.',
-              },
-              formula: {
-                type: Type.OBJECT,
-                properties: {
-                  accomplishment: {
-                    type: Type.STRING,
-                    description: 'X: What was accomplished or built.',
-                  },
-                  measurement: {
-                    type: Type.STRING,
-                    description:
-                      'Y: Measurable outcome or "Not provided" if no metric was originally given.',
-                  },
-                  method: {
-                    type: Type.STRING,
-                    description: 'Z: The technical method, tools, or process used.',
-                  },
-                },
-                required: ['accomplishment', 'measurement', 'method'],
-              },
-              improvements: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  'List of specific enhancements made to clarity, tone, and action verb strength.',
-              },
-              metricSuggestion: {
-                type: Type.STRING,
-                description:
-                  'Guidance on what real metric or quantifiable result the user can measure and insert if not already present.',
-              },
-            },
-            required: ['rewrittenBullet', 'formula', 'improvements', 'metricSuggestion'],
-          },
+    const rewriteSchema = {
+      type: Type.OBJECT,
+      properties: {
+        rewrittenBullet: {
+          type: Type.STRING,
+          description:
+            'The polished, high-impact resume bullet point following the XYZ formula.',
         },
-      });
-
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
-          const timeoutErr = new Error('Gemini API call exceeded 30-second execution window.');
-          timeoutErr.name = 'TimeoutError';
-          reject(timeoutErr);
-        }, 30000);
-      });
-
-      return await Promise.race([geminiPromise, timeoutPromise]);
+        formula: {
+          type: Type.OBJECT,
+          properties: {
+            accomplishment: {
+              type: Type.STRING,
+              description: 'X: What was accomplished or built.',
+            },
+            measurement: {
+              type: Type.STRING,
+              description:
+                'Y: Measurable outcome or "Not provided" if no metric was originally given.',
+            },
+            method: {
+              type: Type.STRING,
+              description: 'Z: The technical method, tools, or process used.',
+            },
+          },
+          required: ['accomplishment', 'measurement', 'method'],
+        },
+        improvements: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'List of specific enhancements made to clarity, tone, and action verb strength.',
+        },
+        metricSuggestion: {
+          type: Type.STRING,
+          description:
+            'Guidance on what real metric or quantifiable result the user can measure and insert if not already present.',
+        },
+      },
+      required: ['rewrittenBullet', 'formula', 'improvements', 'metricSuggestion'],
     };
 
-    const response = await callGeminiServiceWithRetry(executeAiRewriteCall, requestId, 2, () => {
-      metrics.geminiRetries++;
+    const { response } = await executeGeminiJsonWithFallback({
+      requestId,
+      contents: userPrompt,
+      systemInstruction,
+      responseSchema: rewriteSchema,
+      temperature: 0.2,
+      maxOutputTokens: 1024,
+      onRetry: () => {
+        metrics.geminiRetries++;
+      },
     });
 
     const responseText = response.text;

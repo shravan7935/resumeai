@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { Analysis, AnalysisStatus, Resume } from '../types';
 import {
   saveLocalAnalysis,
@@ -74,6 +75,7 @@ interface CachedAnalyses {
   userId: string;
   items: Analysis[];
   fetchedAt: number;
+  requestedLimit?: number;
 }
 
 let inMemoryAnalysesCache: CachedAnalyses | null = null;
@@ -238,6 +240,7 @@ export async function createAnalysis(
         userId: authenticatedUid,
         items: [newAnalysis],
         fetchedAt: Date.now(),
+        requestedLimit: 1,
       };
     }
 
@@ -307,35 +310,41 @@ export async function getUserAnalyses(
   const forceRefresh = options?.forceRefresh || false;
   const timeoutMs = options?.timeoutMs || 2500;
 
-  // 1. Fast Path: In-memory cache hit with freshness check
+  // 1. Fast Path: In-memory cache hit with freshness and limit-sufficiency check
   if (
     !forceRefresh &&
     inMemoryAnalysesCache &&
     inMemoryAnalysesCache.userId === uid &&
-    Date.now() - inMemoryAnalysesCache.fetchedAt < CACHE_TTL_MS
+    Date.now() - inMemoryAnalysesCache.fetchedAt < CACHE_TTL_MS &&
+    effectiveLimit <= (inMemoryAnalysesCache.requestedLimit ?? inMemoryAnalysesCache.items.length)
   ) {
     return inMemoryAnalysesCache.items.slice(0, effectiveLimit);
   }
 
-  // 2. Query Firestore with timeout protection
+  // 2. Query Firestore with server-side ordering + timeout protection
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const analysesRef = collection(db, 'analyses');
     const q = query(
       analysesRef,
       where('userId', '==', uid),
+      orderBy('createdAt', 'desc'),
       limit(effectiveLimit)
     );
 
     const fetchPromise = getDocs(q);
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Firestore query timeout')), timeoutMs)
-    );
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Firestore query timeout')), timeoutMs);
+    });
 
     const querySnapshot = (await Promise.race([fetchPromise, timeoutPromise])) as any;
     const results: Analysis[] = [];
 
     querySnapshot.forEach((docSnap: any) => {
       const data = docSnap.data() as Analysis;
+      if (data?.userId && data.userId !== uid) {
+        return;
+      }
       results.push({
         ...data,
         id: docSnap.id,
@@ -343,7 +352,7 @@ export async function getUserAnalyses(
     });
 
     if (results.length > 0) {
-      // Sort newest to oldest in-memory to eliminate composite index latency
+      // Defensive in-memory sort handles mixed timestamp formats or missing createdAt safely
       results.sort(
         (a, b) => extractAnalysisTimestamp(b.createdAt) - extractAnalysisTimestamp(a.createdAt)
       );
@@ -353,6 +362,7 @@ export async function getUserAnalyses(
         userId: uid,
         items: results,
         fetchedAt: Date.now(),
+        requestedLimit: effectiveLimit,
       };
 
       // Synchronize to local storage
@@ -361,7 +371,12 @@ export async function getUserAnalyses(
       return results.slice(0, effectiveLimit);
     }
   } catch (error) {
-    console.warn('[AnalysisService] Firestore getUserAnalyses deferred to cache/localStore:', error);
+    const classified = logFirestoreDiagnostic('AnalysisService.getUserAnalyses', error);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(new Error(classified.userMessage), error);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   // 3. Fallback: Return in-memory cache if available
@@ -379,6 +394,7 @@ export async function getUserAnalyses(
     userId: uid,
     items: locals,
     fetchedAt: Date.now(),
+    requestedLimit: effectiveLimit,
   };
 
   return locals.slice(0, effectiveLimit);
@@ -431,10 +447,24 @@ export async function detectAndRecoverStuckAnalyses(): Promise<number> {
 /**
  * Retrieves all analyses associated with a specific resume belonging to the authenticated user.
  */
-export async function getAnalysesForResume(resumeId: string): Promise<Analysis[]> {
+export interface GetAnalysesForResumePageResult {
+  items: Analysis[];
+  hasMore: boolean;
+  limitApplied: number;
+}
+
+export async function getAnalysesForResumePage(
+  resumeId: string,
+  options?: { limitCount?: number }
+): Promise<GetAnalysesForResumePageResult> {
   const currentUser = auth.currentUser;
+  const effectiveLimit =
+    typeof options?.limitCount === 'number' && options.limitCount > 0
+      ? Math.min(Math.floor(options.limitCount), 200)
+      : 50;
+
   if (!currentUser || !resumeId) {
-    return [];
+    return { items: [], hasMore: false, limitApplied: effectiveLimit };
   }
 
   try {
@@ -442,25 +472,45 @@ export async function getAnalysesForResume(resumeId: string): Promise<Analysis[]
     const q = query(
       analysesRef,
       where('userId', '==', currentUser.uid),
-      where('resumeId', '==', resumeId)
+      where('resumeId', '==', resumeId),
+      limit(effectiveLimit + 1)
     );
 
     const querySnapshot = await getDocs(q);
-    const results: Analysis[] = [];
+    const allResults: Analysis[] = [];
 
     querySnapshot.forEach((docSnap) => {
       const data = docSnap.data() as Analysis;
-      results.push({
+      allResults.push({
         ...data,
         id: docSnap.id,
       });
     });
 
-    return results;
+    const hasMore = allResults.length > effectiveLimit;
+    const items = hasMore ? allResults.slice(0, effectiveLimit) : allResults;
+    if (hasMore) {
+      console.warn(
+        `[AnalysisService] getAnalysesForResume reached limit (${effectiveLimit}); additional records exist.`
+      );
+    }
+
+    return { items, hasMore, limitApplied: effectiveLimit };
   } catch (error) {
-    console.error('Error fetching analyses for resume:', error);
-    return [];
+    const classified = logFirestoreDiagnostic('AnalysisService.getAnalysesForResume', error);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(new Error(classified.userMessage), error);
+    }
+    return { items: [], hasMore: false, limitApplied: effectiveLimit };
   }
+}
+
+export async function getAnalysesForResume(
+  resumeId: string,
+  options?: { limitCount?: number }
+): Promise<Analysis[]> {
+  const page = await getAnalysesForResumePage(resumeId, options);
+  return page.items;
 }
 
 /**

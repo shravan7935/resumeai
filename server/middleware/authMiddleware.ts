@@ -25,7 +25,6 @@ export async function authenticateBearerRequest(
     missingHeaderMessage?: string;
     invalidTokenCode?: string;
     invalidTokenMessage?: string;
-    allowQueryToken?: boolean;
   }
 ): Promise<{ uid: string; idToken: string } | null> {
   const requestId = req.requestId || crypto.randomUUID();
@@ -34,8 +33,6 @@ export async function authenticateBearerRequest(
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
     token = authHeader.substring(7).trim();
-  } else if (options?.allowQueryToken && typeof req.query.token === 'string') {
-    token = req.query.token.trim();
   }
 
   if (!token) {

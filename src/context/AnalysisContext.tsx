@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo, ReactNode } from 'react';
 import { AnalysisInput, ResumeAnalysis } from '../types';
 
 interface AnalysisContextType {
@@ -18,7 +18,7 @@ export const AnalysisProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [analysisResult, setAnalysisResult] = useState<ResumeAnalysis | null>(null);
   const [resultsHistory, setResultsHistory] = useState<Record<string, ResumeAnalysis>>({});
 
-  const saveAnalysisResult = (result: ResumeAnalysis) => {
+  const saveAnalysisResult = useCallback((result: ResumeAnalysis) => {
     setAnalysisResult(result);
     if (result.id) {
       setResultsHistory((prev) => ({
@@ -26,34 +26,36 @@ export const AnalysisProvider: React.FC<{ children: ReactNode }> = ({ children }
         [result.id as string]: result,
       }));
     }
-  };
+  }, []);
 
-  const getAnalysisById = (id: string): ResumeAnalysis | undefined => {
-    if (analysisResult?.id === id) return analysisResult;
-    return resultsHistory[id];
-  };
+  const getAnalysisById = useCallback(
+    (id: string): ResumeAnalysis | undefined => {
+      if (analysisResult?.id === id) return analysisResult;
+      return resultsHistory[id];
+    },
+    [analysisResult, resultsHistory]
+  );
 
-  const clearAnalysis = () => {
+  const clearAnalysis = useCallback(() => {
     setCurrentAnalysis(null);
     setAnalysisResult(null);
     setResultsHistory({});
-  };
+  }, []);
 
-  return (
-    <AnalysisContext.Provider
-      value={{
-        currentAnalysis,
-        setCurrentAnalysis,
-        analysisResult,
-        setAnalysisResult,
-        getAnalysisById,
-        saveAnalysisResult,
-        clearAnalysis,
-      }}
-    >
-      {children}
-    </AnalysisContext.Provider>
+  const value = useMemo(
+    () => ({
+      currentAnalysis,
+      setCurrentAnalysis,
+      analysisResult,
+      setAnalysisResult,
+      getAnalysisById,
+      saveAnalysisResult,
+      clearAnalysis,
+    }),
+    [currentAnalysis, analysisResult, getAnalysisById, saveAnalysisResult, clearAnalysis]
   );
+
+  return <AnalysisContext.Provider value={value}>{children}</AnalysisContext.Provider>;
 };
 
 export const useAnalysis = (): AnalysisContextType => {

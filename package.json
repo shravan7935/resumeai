@@ -12,7 +12,10 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "firebase:emulators": "firebase emulators:start --project ai-resume-analyzer-e1d58",
+    "firebase:deploy:rules": "firebase deploy --only firestore:rules,storage --project ai-resume-analyzer-e1d58",
+    "firebase:deploy:indexes": "firebase deploy --only firestore:indexes --project ai-resume-analyzer-e1d58"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

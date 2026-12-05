@@ -1,4 +1,4 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
 import { Analysis, Resume, AnalysisStatus, JobMatchResult } from '../types';
@@ -10,7 +10,8 @@ export interface IntegrityIssue {
     | 'INVALID_STATUS'
     | 'INVALID_SCORE'
     | 'MISSING_FIELD'
-    | 'UNAUTHORIZED_STORAGE_PATH';
+    | 'UNAUTHORIZED_STORAGE_PATH'
+    | 'TRUNCATED_CHECK';
   severity: 'error' | 'warning';
   recordId: string;
   collection: 'resumes' | 'analyses' | 'jobMatches';
@@ -23,10 +24,19 @@ export interface IntegrityReport {
   checkedResumes: number;
   checkedAnalyses: number;
   checkedJobMatches: number;
+  limitPerCollection: number;
+  isTruncated: boolean;
+  truncatedCollections: Array<'resumes' | 'analyses' | 'jobMatches'>;
   valid: boolean;
   issues: IntegrityIssue[];
 }
 
+export interface CheckDataIntegrityOptions {
+  limitPerCollection?: number;
+}
+
+const DEFAULT_INTEGRITY_QUERY_LIMIT = 250;
+const MAX_INTEGRITY_QUERY_LIMIT = 500;
 const VALID_STATUSES: AnalysisStatus[] = ['pending', 'processing', 'completed', 'failed'];
 
 /**
@@ -34,26 +44,40 @@ const VALID_STATUSES: AnalysisStatus[] = ['pending', 'processing', 'completed', 
  * Validates ownership, foreign key relationships, score ranges, and status states safely
  * without printing or exposing private resume text.
  */
-export async function checkDataIntegrity(): Promise<IntegrityReport> {
+export async function checkDataIntegrity(
+  options?: CheckDataIntegrityOptions
+): Promise<IntegrityReport> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error('Authentication required to run integrity check.');
   }
 
   const userId = currentUser.uid;
-  const issues: IntegrityIssue[] = [];
+  const effectiveLimit =
+    typeof options?.limitPerCollection === 'number' && options.limitPerCollection > 0
+      ? Math.min(Math.floor(options.limitPerCollection), MAX_INTEGRITY_QUERY_LIMIT)
+      : DEFAULT_INTEGRITY_QUERY_LIMIT;
 
-  // 1. Fetch user's resumes
-  const resumesQuery = query(collection(db, 'resumes'), where('userId', '==', userId));
+  const issues: IntegrityIssue[] = [];
+  const truncatedCollections: Array<'resumes' | 'analyses' | 'jobMatches'> = [];
+
+  // 1. Fetch user's resumes (bounded)
+  const resumesQuery = query(
+    collection(db, 'resumes'),
+    where('userId', '==', userId),
+    limit(effectiveLimit)
+  );
   const resumeSnap = await getDocs(resumesQuery);
   const resumeMap = new Map<string, Resume>();
+  let checkedResumesCount = 0;
 
   resumeSnap.forEach((docSnap) => {
+    checkedResumesCount++;
     const data = docSnap.data() as Resume;
     const resume: Resume = { ...data, id: docSnap.id };
     resumeMap.set(docSnap.id, resume);
 
-    // Verify storage path ownership
+    // Verify storage path & backend storage key ownership
     if (resume.storagePath && !resume.storagePath.startsWith(`users/${userId}/resumes/`)) {
       issues.push({
         type: 'UNAUTHORIZED_STORAGE_PATH',
@@ -61,6 +85,24 @@ export async function checkDataIntegrity(): Promise<IntegrityReport> {
         recordId: resume.id,
         collection: 'resumes',
         message: 'Resume storagePath does not follow isolated user directory structure.',
+      });
+    }
+    if (resume.storageKey && !resume.storageKey.startsWith(`users/${userId}/resumes/`)) {
+      issues.push({
+        type: 'UNAUTHORIZED_STORAGE_PATH',
+        severity: 'error',
+        recordId: resume.id,
+        collection: 'resumes',
+        message: 'Resume storageKey does not follow isolated user directory structure.',
+      });
+    }
+    if (resume.storageProvider === 'backend_fs' && resume.downloadUrl) {
+      issues.push({
+        type: 'UNAUTHORIZED_STORAGE_PATH',
+        severity: 'warning',
+        recordId: resume.id,
+        collection: 'resumes',
+        message: 'Private backend-stored resume should not contain a public downloadUrl.',
       });
     }
 
@@ -76,8 +118,23 @@ export async function checkDataIntegrity(): Promise<IntegrityReport> {
     }
   });
 
-  // 2. Fetch user's analyses
-  const analysesQuery = query(collection(db, 'analyses'), where('userId', '==', userId));
+  if (checkedResumesCount >= effectiveLimit) {
+    truncatedCollections.push('resumes');
+    issues.push({
+      type: 'TRUNCATED_CHECK',
+      severity: 'warning',
+      recordId: '*',
+      collection: 'resumes',
+      message: `Resumes integrity check reached query limit (${effectiveLimit}); results may be incomplete.`,
+    });
+  }
+
+  // 2. Fetch user's analyses (bounded)
+  const analysesQuery = query(
+    collection(db, 'analyses'),
+    where('userId', '==', userId),
+    limit(effectiveLimit)
+  );
   const analysisSnap = await getDocs(analysesQuery);
   let checkedAnalysesCount = 0;
 
@@ -164,8 +221,23 @@ export async function checkDataIntegrity(): Promise<IntegrityReport> {
     }
   });
 
-  // 3. Fetch user's job matches
-  const jobMatchesQuery = query(collection(db, 'jobMatches'), where('userId', '==', userId));
+  if (checkedAnalysesCount >= effectiveLimit) {
+    truncatedCollections.push('analyses');
+    issues.push({
+      type: 'TRUNCATED_CHECK',
+      severity: 'warning',
+      recordId: '*',
+      collection: 'analyses',
+      message: `Analyses integrity check reached query limit (${effectiveLimit}); results may be incomplete.`,
+    });
+  }
+
+  // 3. Fetch user's job matches (bounded)
+  const jobMatchesQuery = query(
+    collection(db, 'jobMatches'),
+    where('userId', '==', userId),
+    limit(effectiveLimit)
+  );
   const jobMatchSnap = await getDocs(jobMatchesQuery);
   let checkedJobMatchesCount = 0;
 
@@ -214,12 +286,26 @@ export async function checkDataIntegrity(): Promise<IntegrityReport> {
     }
   });
 
+  if (checkedJobMatchesCount >= effectiveLimit) {
+    truncatedCollections.push('jobMatches');
+    issues.push({
+      type: 'TRUNCATED_CHECK',
+      severity: 'warning',
+      recordId: '*',
+      collection: 'jobMatches',
+      message: `Job matches integrity check reached query limit (${effectiveLimit}); results may be incomplete.`,
+    });
+  }
+
   const report: IntegrityReport = {
     timestamp: new Date().toISOString(),
     userId,
     checkedResumes: resumeMap.size,
     checkedAnalyses: checkedAnalysesCount,
     checkedJobMatches: checkedJobMatchesCount,
+    limitPerCollection: effectiveLimit,
+    isTruncated: truncatedCollections.length > 0,
+    truncatedCollections,
     valid: issues.filter((i) => i.severity === 'error').length === 0,
     issues,
   };

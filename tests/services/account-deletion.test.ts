@@ -26,6 +26,7 @@ vi.mock('firebase/firestore', () => ({
   doc: vi.fn((_db, col, id) => ({ path: `${col}/${id}` })),
   query: vi.fn(),
   where: vi.fn(),
+  limit: vi.fn(),
   getDocs: vi.fn(),
   deleteDoc: vi.fn(),
   writeBatch: vi.fn(),
@@ -211,6 +212,83 @@ describe('Account Deletion & Data Cleanup Service', () => {
 
       // Confirm Firebase Auth deleteUser was called
       expect(authModule.deleteUser).toHaveBeenCalled();
+    });
+
+    it('completes account deletion on Spark when Storage listAll rejects and user has backend_fs resumes', async () => {
+      vi.mocked(authModule.reauthenticateWithCredential).mockResolvedValueOnce({} as any);
+
+      // User has a backend_fs resume in Firestore (no legacy Firebase Storage path)
+      vi.mocked(firestoreModule.getDocs).mockImplementation((q: any) => {
+        return Promise.resolve({
+          docs: [],
+          forEach: (cb: any) => {
+            cb({
+              id: 'res-backend-1',
+              data: () => ({
+                userId: mockUid,
+                fileName: 'cv.pdf',
+                storageProvider: 'backend_fs',
+                storageKey: `users/${mockUid}/resumes/res-backend-1.pdf`,
+                storagePath: `users/${mockUid}/resumes/res-backend-1/cv.pdf`,
+                downloadUrl: '',
+              }),
+            });
+          },
+        } as any);
+      });
+
+      // Firebase Storage unavailable on Spark -> listAll rejects
+      const sparkErr = new Error('Storage unauthorized on Spark');
+      (sparkErr as any).code = 'storage/unauthorized';
+      vi.mocked(storageModule.listAll).mockRejectedValue(sparkErr);
+
+      const mockBatch = { delete: vi.fn(), commit: vi.fn().mockResolvedValue(undefined) };
+      vi.mocked(firestoreModule.writeBatch).mockReturnValue(mockBatch as any);
+
+      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+      vi.stubGlobal('fetch', mockFetch);
+
+      await deleteUserAccount({ currentPassword: 'correct-password' });
+
+      expect(storageModule.deleteObject).not.toHaveBeenCalled();
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/account',
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(authModule.deleteUser).toHaveBeenCalled();
+    });
+
+    it('aborts account deletion fail-closed if DELETE /api/account fails with backend_fs resumes', async () => {
+      vi.mocked(authModule.reauthenticateWithCredential).mockResolvedValueOnce({} as any);
+      vi.mocked(firestoreModule.getDocs).mockResolvedValue({
+        docs: [],
+        forEach: (cb: any) => {
+          cb({
+            id: 'res-backend-2',
+            data: () => ({
+              userId: mockUid,
+              fileName: 'cv2.pdf',
+              storageProvider: 'backend_fs',
+              storageKey: `users/${mockUid}/resumes/res-backend-2.pdf`,
+              storagePath: `users/${mockUid}/resumes/res-backend-2/cv2.pdf`,
+              downloadUrl: '',
+            }),
+          });
+        },
+      } as any);
+      vi.mocked(storageModule.listAll).mockResolvedValue({ items: [], prefixes: [] } as any);
+      const mockBatch = { delete: vi.fn(), commit: vi.fn().mockResolvedValue(undefined) };
+      vi.mocked(firestoreModule.writeBatch).mockReturnValue(mockBatch as any);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: false, status: 500 })
+      );
+
+      await expect(
+        deleteUserAccount({ currentPassword: 'correct-password' })
+      ).rejects.toThrow(/Private resume storage purge failed/i);
+      expect(authModule.deleteUser).not.toHaveBeenCalled();
     });
   });
 });

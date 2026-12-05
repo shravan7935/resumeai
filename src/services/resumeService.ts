@@ -3,23 +3,16 @@ import {
   doc,
   getDoc,
   getDocs,
-  setDoc,
   updateDoc,
   deleteDoc,
   query,
   where,
+  limit,
   serverTimestamp,
 } from 'firebase/firestore';
-import {
-  ref as storageRef,
-  uploadBytes,
-  getDownloadURL,
-  deleteObject,
-  getBlob,
-} from 'firebase/storage';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
-import { storage } from '../lib/firebase/storage';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { Resume } from '../types';
 import { getAnalysesForResume } from './analysisService';
 import { extractResumeText } from './resumeParser';
@@ -47,7 +40,7 @@ export interface UploadResumeOptions {
  * Validates that a storage path is safely isolated under the authenticated user's directory.
  */
 export function isAuthorizedStoragePath(userId: string, path: string): boolean {
-  if (!userId || !path) return false;
+  if (!userId || !path || path.includes('..')) return false;
   return path.startsWith(`users/${userId}/resumes/`);
 }
 
@@ -68,6 +61,13 @@ export function validateResumeFile(file: File): { valid: boolean; error?: string
     };
   }
 
+  if (file.size === 0) {
+    return {
+      valid: false,
+      error: 'The selected resume file is empty.',
+    };
+  }
+
   if (file.size > MAX_RESUME_FILE_SIZE) {
     return {
       valid: false,
@@ -78,8 +78,25 @@ export function validateResumeFile(file: File): { valid: boolean; error?: string
   return { valid: true };
 }
 
+async function parseResumeApiError(response: Response, fallbackMessage: string): Promise<string> {
+  try {
+    const payload = (await response.json()) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    if (typeof payload?.error === 'object' && typeof payload.error?.message === 'string') {
+      return payload.error.message;
+    }
+    if (typeof payload?.error === 'string') return payload.error;
+    if (typeof payload?.message === 'string') return payload.message;
+  } catch {
+    // Keep fallback error message
+  }
+  return fallbackMessage;
+}
+
 /**
- * Upload a resume file to Firebase Storage and save metadata in Firestore.
+ * Upload a resume file to private authenticated backend storage and persist metadata in Firestore.
  */
 export async function uploadResume(
   file: File,
@@ -96,125 +113,61 @@ export async function uploadResume(
   }
 
   const userId = currentUser.uid;
+  const idToken = await currentUser.getIdToken();
+  const formData = new FormData();
+  formData.append('resume', file);
+  formData.append('targetRole', options.targetRole.trim());
+  formData.append('experienceLevel', options.experienceLevel.trim());
+  if (options.jobDescription?.trim()) {
+    formData.append('jobDescription', options.jobDescription.trim());
+  }
 
-  // Generate unique document ID in 'resumes' collection
-  const resumeDocRef = doc(collection(db, 'resumes'));
-  const resumeId = resumeDocRef.id;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
 
-  // Sanitize filename and construct isolated storage path
-  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `users/${userId}/resumes/${resumeId}/${cleanFileName}`;
-
-  const contentType =
-    file.type ||
-    (file.name.toLowerCase().endsWith('.pdf')
-      ? 'application/pdf'
-      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-
-  const fileRef = storageRef(storage, storagePath);
-  let uploadSucceeded = false;
-
-  // Add timeout wrapper so uploadBytes never hangs indefinitely
-  const uploadWithTimeout = async () => {
-    let timer: NodeJS.Timeout | undefined;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error('Cloud storage upload timed out after 12 seconds.')),
-        12000
-      );
+  let response: Response;
+  try {
+    response = await fetch('/api/resumes', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: formData,
+      signal: controller.signal,
     });
-
-    try {
-      const uploadPromise = uploadBytes(fileRef, file, {
-        contentType,
-        customMetadata: {
-          userId,
-          resumeId,
-          originalName: file.name,
-        },
-      });
-      return await Promise.race([uploadPromise, timeoutPromise]);
-    } finally {
-      if (timer) clearTimeout(timer);
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Resume upload timed out after 15 seconds.');
     }
+    const msg = err instanceof Error ? err.message : 'Network error during upload';
+    throw new Error(`Resume upload failed: ${msg}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!response.ok) {
+    const msg = await parseResumeApiError(
+      response,
+      `Resume upload failed (HTTP ${response.status}).`
+    );
+    throw new Error(`Resume upload failed: ${msg}`);
+  }
+
+  const payload = (await response.json()) as { resume?: Resume };
+  if (!payload?.resume?.id) {
+    throw new Error('Resume upload failed: Invalid response from storage server.');
+  }
+
+  const completeResume: Resume = {
+    ...payload.resume,
+    userId,
+    downloadUrl: '',
   };
 
-  try {
-    // 1. Upload to Firebase Storage with bounded timeout
-    const uploadResult = await uploadWithTimeout();
-    uploadSucceeded = true;
+  saveLocalResume(userId, completeResume);
+  clearResumesCache(userId);
 
-    // 2. Obtain download URL with timeout
-    let downloadTimer: NodeJS.Timeout | undefined;
-    const downloadTimeout = new Promise<never>((_, reject) => {
-      downloadTimer = setTimeout(
-        () => reject(new Error('Fetching download URL timed out.')),
-        8000
-      );
-    });
-    let downloadUrl = '';
-    try {
-      downloadUrl = await Promise.race([getDownloadURL(uploadResult.ref), downloadTimeout]);
-    } finally {
-      if (downloadTimer) clearTimeout(downloadTimer);
-    }
-
-    // 3. Create Firestore metadata record
-    const resumeData = {
-      id: resumeId,
-      userId,
-      fileName: file.name,
-      fileType: contentType,
-      fileSize: file.size,
-      storagePath,
-      downloadUrl,
-      targetRole: options.targetRole.trim(),
-      experienceLevel: options.experienceLevel.trim(),
-      jobDescription: options.jobDescription?.trim() || '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    let setDocTimer: NodeJS.Timeout | undefined;
-    const setDocTimeout = new Promise<never>((_, reject) => {
-      setDocTimer = setTimeout(
-        () => reject(new Error('Saving resume metadata timed out.')),
-        8000
-      );
-    });
-    try {
-      await Promise.race([setDoc(resumeDocRef, resumeData), setDocTimeout]);
-    } finally {
-      if (setDocTimer) clearTimeout(setDocTimer);
-    }
-
-    const completeResume: Resume = {
-      ...resumeData,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Cache locally for offline resilience only after successful cloud save
-    saveLocalResume(userId, completeResume);
-    clearResumesCache(userId);
-
-    return completeResume;
-  } catch (firebaseError: unknown) {
-    // If Storage upload succeeded, but Firestore write failed, perform safe cleanup
-    // so no orphaned files remain in Firebase Storage
-    if (uploadSucceeded) {
-      try {
-        await deleteObject(fileRef);
-        console.warn(`[ResumeService] Cleaned up orphaned Storage file at ${storagePath} after Firestore failure.`);
-      } catch (cleanupErr) {
-        console.error(`[ResumeService] Failed to clean up orphaned Storage file at ${storagePath}:`, cleanupErr);
-      }
-    }
-
-    const message = firebaseError instanceof Error ? firebaseError.message : 'Unknown cloud storage failure';
-    console.error('[ResumeService] uploadResume failure:', message);
-    throw new Error(`Resume upload failed: ${message}`);
-  }
+  return completeResume;
 }
 
 // In-memory cache for user resumes
@@ -231,6 +184,7 @@ export interface GetUserResumesOptions {
   timeoutMs?: number;
   throwOnError?: boolean;
   forceRefresh?: boolean;
+  limitCount?: number;
 }
 
 /**
@@ -251,6 +205,10 @@ export async function getUserResumes(
   const timeoutMs = options?.timeoutMs || 3500;
   const forceRefresh = options?.forceRefresh || false;
   const throwOnError = options?.throwOnError ?? true;
+  const effectiveLimit =
+    typeof options?.limitCount === 'number' && options.limitCount > 0
+      ? Math.min(options.limitCount, 200)
+      : 100;
 
   // 1. In-memory cache check (freshness window: 60s)
   if (
@@ -279,7 +237,8 @@ export async function getUserResumes(
   try {
     const resumesQuery = query(
       collection(db, 'resumes'),
-      where('userId', '==', targetUid)
+      where('userId', '==', targetUid),
+      limit(effectiveLimit)
     );
 
     const snapshot = (await Promise.race([getDocs(resumesQuery), timeoutPromise])) as any;
@@ -341,13 +300,21 @@ export async function getUserResumes(
 
     return combined;
   } catch (error) {
-    console.warn('[ResumeService] Firestore getUserResumes deferred to localStore:', error);
+    const classified = logFirestoreDiagnostic('ResumeService.getUserResumes', error);
+
+    // Do not mask permanent authorization, invalid-query, or missing-index errors behind local cache
+    if (!classified.shouldFallbackToLocal) {
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw withErrorCause(new Error(classified.userMessage), error);
+    }
 
     const locals = getLocalResumes(targetUid)
       .filter((r) => includeDeleted || !r.deletedAt)
       .sort((a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime());
 
-    // If local cached records exist, return them gracefully
+    // If local cached records exist, return them gracefully for transient network/timeout errors
     if (locals.length > 0) {
       inMemoryResumesCache = {
         userId: targetUid,
@@ -464,13 +431,67 @@ export async function retrieveResumeFile(resume: Resume): Promise<File> {
     throw new ResumeAccessError('You do not have permission to access this resume.', 'PERMISSION_DENIED');
   }
 
-  // 1. Authenticated Storage SDK Retrieval via storagePath
+  // 0. Authenticated Private Backend Storage Retrieval
+  if (resume.storageProvider === 'backend_fs' || resume.storageKey) {
+    if (resume.storageKey && !isAuthorizedStoragePath(currentUser.uid, resume.storageKey)) {
+      throw new ResumeAccessError('You do not have permission to access this resume.', 'PERMISSION_DENIED');
+    }
+
+    const idToken = await currentUser.getIdToken();
+    const fetchController = new AbortController();
+    const timer = setTimeout(() => fetchController.abort(), 10000);
+    let response: Response;
+    try {
+      response = await fetch(`/api/resumes/${encodeURIComponent(resume.id)}/download`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        signal: fetchController.signal,
+      });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') {
+        throw new ResumeAccessError('Private resume download timed out. Please check your connection.', 'TIMEOUT');
+      }
+      throw new ResumeAccessError('The file could not be downloaded because of a network error.', 'NETWORK_ERROR');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (response.status === 401) {
+      throw new ResumeAccessError('Your session has expired. Please sign in again.', 'UNAUTHENTICATED');
+    }
+    if (response.status === 403) {
+      throw new ResumeAccessError('You do not have permission to access this resume.', 'PERMISSION_DENIED');
+    }
+    if (response.status === 404) {
+      throw new ResumeAccessError('This resume file could not be found in storage. Please upload it again.', 'OBJECT_NOT_FOUND');
+    }
+    if (!response.ok) {
+      throw new ResumeAccessError(`Failed to download resume file (HTTP ${response.status}).`, 'NETWORK_ERROR');
+    }
+
+    const blob = await response.blob();
+    const isDocx = resume.fileName.toLowerCase().endsWith('.docx');
+    const mimeType =
+      blob.type ||
+      (isDocx
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : 'application/pdf');
+    return new File([blob], resume.fileName, { type: mimeType });
+  }
+
+  // 1. Legacy Authenticated Firebase Storage SDK Retrieval via storagePath
   if (resume.storagePath) {
     if (!isAuthorizedStoragePath(currentUser.uid, resume.storagePath)) {
       throw new ResumeAccessError('You do not have permission to access this resume.', 'PERMISSION_DENIED');
     }
 
     try {
+      const [{ ref: storageRef, getBlob }, { storage }] = await Promise.all([
+        import('firebase/storage'),
+        import('../lib/firebase/storage'),
+      ]);
       const fileRef = storageRef(storage, resume.storagePath);
       let blobTimer: NodeJS.Timeout | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -604,6 +625,33 @@ export async function resolveResumeText(resume: Resume): Promise<string> {
     return cleanText;
   }
 
+  // For backend-stored resumes, also try authenticated server-side text extraction endpoint
+  if (
+    (resume.storageProvider === 'backend_fs' || resume.storageKey) &&
+    !(fileRetrievalError instanceof ResumeAccessError &&
+      (fileRetrievalError.code === 'PERMISSION_DENIED' || fileRetrievalError.code === 'UNAUTHENTICATED'))
+  ) {
+    try {
+      const idToken = await currentUser.getIdToken();
+      const textRes = await fetch(`/api/resumes/${encodeURIComponent(resume.id)}/text`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      if (textRes.ok) {
+        const textData = (await textRes.json()) as { text?: string };
+        const cleanServerText = textData?.text?.trim() || '';
+        if (cleanServerText.length >= 20) {
+          resumeTextCache.set(resume.id, cleanServerText);
+          return cleanServerText;
+        }
+      }
+    } catch {
+      // Fall through to local analysis snapshot check
+    }
+  }
+
   // If cloud storage file was inaccessible or this is a local session resume,
   // resolve genuine extracted text from prior analysis records for this user
   const localAnalyses = getLocalAnalyses(currentUser.uid);
@@ -696,79 +744,47 @@ export async function replaceResume(
     throw new Error(validation.error || 'Invalid resume file.');
   }
 
-  const userId = currentUser.uid;
-  const cleanFileName = newFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const newStoragePath = `users/${userId}/resumes/${resumeId}/${cleanFileName}`;
-
-  try {
-    // 1. Upload new file
-    const fileRef = storageRef(storage, newStoragePath);
-    const uploadResult = await uploadBytes(fileRef, newFile, {
-      contentType:
-        newFile.type ||
-        (newFile.name.endsWith('.pdf')
-          ? 'application/pdf'
-          : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-      customMetadata: {
-        userId,
-        resumeId,
-        originalName: newFile.name,
-      },
-    });
-
-    const downloadUrl = await getDownloadURL(uploadResult.ref);
-
-    // 2. Safely remove old storage file if the path changed
-    if (
-      existing.storagePath &&
-      existing.storagePath !== newStoragePath &&
-      isAuthorizedStoragePath(userId, existing.storagePath)
-    ) {
-      try {
-        const oldFileRef = storageRef(storage, existing.storagePath);
-        await deleteObject(oldFileRef);
-      } catch (err) {
-        console.warn('Could not clean up prior file path:', err);
-      }
-    }
-
-    // 3. Update Firestore record
-    const updatedRecord: Partial<Resume> = {
-      fileName: newFile.name,
-      fileType:
-        newFile.type ||
-        (newFile.name.endsWith('.pdf')
-          ? 'application/pdf'
-          : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-      fileSize: newFile.size,
-      storagePath: newStoragePath,
-      downloadUrl,
-      targetRole: options?.targetRole ? options.targetRole.trim() : existing.targetRole,
-      experienceLevel: options?.experienceLevel
-        ? options.experienceLevel.trim()
-        : existing.experienceLevel,
-      jobDescription:
-        options?.jobDescription !== undefined
-          ? options.jobDescription.trim()
-          : existing.jobDescription,
-      deletedAt: null, // Reactivate if it was soft-deleted
-      updatedAt: serverTimestamp(),
-    };
-
-    const docRef = doc(db, 'resumes', resumeId);
-    await updateDoc(docRef, updatedRecord);
-    clearResumeTextCache(resumeId);
-
-    return {
-      ...existing,
-      ...updatedRecord,
-      id: resumeId,
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    console.error('Error replacing resume:', error);
-    throw new Error('Unable to replace resume. Please try again.');
+  const idToken = await currentUser.getIdToken();
+  const formData = new FormData();
+  formData.append('resume', newFile);
+  if (options?.targetRole !== undefined) {
+    formData.append('targetRole', options.targetRole.trim());
   }
+  if (options?.experienceLevel !== undefined) {
+    formData.append('experienceLevel', options.experienceLevel.trim());
+  }
+  if (options?.jobDescription !== undefined) {
+    formData.append('jobDescription', options.jobDescription.trim());
+  }
+
+  const response = await fetch(`/api/resumes/${encodeURIComponent(resumeId)}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const msg = await parseResumeApiError(response, 'Unable to replace resume. Please try again.');
+    throw new Error(msg);
+  }
+
+  const payload = (await response.json()) as { resume?: Resume };
+  if (!payload?.resume) {
+    throw new Error('Unable to replace resume. Invalid server response.');
+  }
+
+  const updatedResume: Resume = {
+    ...payload.resume,
+    userId: currentUser.uid,
+    downloadUrl: '',
+  };
+
+  saveLocalResume(currentUser.uid, updatedResume);
+  clearResumesCache(currentUser.uid);
+  clearResumeTextCache(resumeId);
+  return updatedResume;
 }
 
 /**
@@ -836,7 +852,38 @@ export async function deleteResume(
       throw new Error('Resume not found or access denied.');
     }
 
-    // Check if any analyses reference this resume
+    // Backend-managed private storage deletion (preserves soft-delete vs reference-counted hard delete)
+    if (existing.storageProvider === 'backend_fs' || existing.storageKey) {
+      const idToken = await currentUser.getIdToken();
+      const forceQuery = options?.forcePermanent ? '?forcePermanent=true' : '';
+      const delRes = await fetch(
+        `/api/resumes/${encodeURIComponent(resumeId)}${forceQuery}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+        }
+      );
+
+      if (!delRes.ok && delRes.status !== 404) {
+        const errMsg = await parseResumeApiError(
+          delRes,
+          'Unable to delete resume from private storage.'
+        );
+        throw new Error(errMsg);
+      }
+
+      const delBody = delRes.ok ? ((await delRes.json()) as { softDeleted?: boolean }) : { softDeleted: false };
+      if (!delBody.softDeleted) {
+        deleteLocalResume(currentUser.uid, resumeId);
+        clearResumesCache(currentUser.uid);
+        clearResumeTextCache(resumeId);
+      }
+      return { softDeleted: Boolean(delBody.softDeleted) };
+    }
+
+    // Legacy Firebase Storage / Firestore record deletion
     const relatedAnalyses = await getAnalysesForResume(resumeId);
 
     if (relatedAnalyses.length > 0 && !options?.forcePermanent) {
@@ -849,16 +896,22 @@ export async function deleteResume(
       return { softDeleted: true };
     }
 
-    // Permanent hard deletion
+    // Permanent hard deletion for legacy Storage files
     if (
       existing.storagePath &&
       isAuthorizedStoragePath(currentUser.uid, existing.storagePath)
     ) {
       try {
+        const [{ ref: storageRef, deleteObject }, { storage }] = await Promise.all([
+          import('firebase/storage'),
+          import('../lib/firebase/storage'),
+        ]);
         const fileRef = storageRef(storage, existing.storagePath);
         await deleteObject(fileRef);
-      } catch (storageErr) {
-        console.warn('Storage file deletion note:', storageErr);
+      } catch (storageErr: any) {
+        if (storageErr?.code !== 'storage/object-not-found') {
+          console.warn('Legacy Storage file deletion note:', storageErr);
+        }
       }
     }
 
@@ -869,10 +922,12 @@ export async function deleteResume(
     clearResumeTextCache(resumeId);
     return { softDeleted: false };
   } catch (error) {
-    console.warn('[ResumeService] Error deleting resume from Firestore, purging local record:', error);
-    deleteLocalResume(currentUser.uid, resumeId);
-    clearResumesCache(currentUser.uid);
-    clearResumeTextCache(resumeId);
-    return { softDeleted: false };
+    if (resumeId.startsWith('local-')) {
+      deleteLocalResume(currentUser.uid, resumeId);
+      clearResumesCache(currentUser.uid);
+      clearResumeTextCache(resumeId);
+      return { softDeleted: false };
+    }
+    throw error;
   }
 }

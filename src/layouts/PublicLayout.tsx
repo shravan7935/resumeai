@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext';
 
 export const PublicLayout: React.FC = () => {
   const location = useLocation();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, loading, signOut } = useAuth();
   const isAuthPage = location.pathname === '/auth' || location.pathname === '/login' || location.pathname === '/signup';
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -59,20 +59,34 @@ export const PublicLayout: React.FC = () => {
 
           {/* Action buttons & Mobile Hamburger */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {isAuthenticated ? (
-              <Link to="/dashboard" className="hidden xs:inline-block">
-                <Button variant="primary" size="sm">
-                  Go to App
-                </Button>
-              </Link>
+            {loading && !isAuthenticated ? (
+              <div
+                className="h-8 w-28 rounded-xl bg-slate-200/70 animate-pulse"
+                aria-hidden="true"
+              />
+            ) : isAuthenticated ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="hidden sm:inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs px-3 py-1.5"
+                >
+                  Sign Out
+                </button>
+                <Link to="/dashboard" className="inline-block">
+                  <Button variant="primary" size="sm">
+                    Go to App
+                  </Button>
+                </Link>
+              </>
             ) : (
               <>
-                <Link to="/login" className="hidden sm:inline-block">
+                <Link to="/login" className="inline-block">
                   <Button variant="ghost" size="sm">
                     Sign In
                   </Button>
                 </Link>
-                <Link to="/demo" className="hidden xs:inline-block">
+                <Link to="/demo" className="hidden sm:inline-block">
                   <Button variant="primary" size="sm">
                     Explore Demo
                   </Button>
@@ -115,11 +129,24 @@ export const PublicLayout: React.FC = () => {
 
             <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
               {isAuthenticated ? (
-                <Link to="/dashboard" onClick={() => setIsMobileMenuOpen(false)}>
-                  <Button variant="primary" size="sm" className="w-full justify-center">
-                    Go to App
+                <>
+                  <Link to="/dashboard" onClick={() => setIsMobileMenuOpen(false)}>
+                    <Button variant="primary" size="sm" className="w-full justify-center">
+                      Go to App
+                    </Button>
+                  </Link>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-center"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      void signOut();
+                    }}
+                  >
+                    Sign Out
                   </Button>
-                </Link>
+                </>
               ) : (
                 <>
                   <Link to="/login" onClick={() => setIsMobileMenuOpen(false)}>

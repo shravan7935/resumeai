@@ -3,21 +3,21 @@ import { Response } from 'express';
 import { Type } from '@google/genai';
 import { AcquiredLock, AuthenticatedRequest } from '../types';
 import {
-  callGeminiWithRetry as callGeminiServiceWithRetry,
   classifyGeminiError,
-  getGeminiClient,
-  getGeminiModel,
+  executeGeminiJsonWithFallback,
   normalizeInputText,
   safeParseJson,
+  sanitizePromptDelimiterTags,
+  wrapUntrustedPromptContent,
 } from '../geminiService';
 import { generateCoverLetterPdf } from '../pdfReportGenerator';
 import { sanitizeFilename } from '../../src/utils/reportFormatter';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import {
   getAuthenticatedJobMatch,
   verifyResumeOwnership,
 } from '../repositories/authRepository';
-import { rateLimitRepository } from '../repositories/rateLimitRepository';
 import { lockRepository } from '../repositories/lockRepository';
 import { hashString } from '../utils/crypto';
 import { metrics, recordMetricError } from '../utils/metrics';
@@ -55,15 +55,16 @@ export async function generateCoverLetterController(
     const { uid: authenticatedUid, idToken } = auth;
     activeIdToken = idToken;
 
-    if (!(await rateLimitRepository.checkAndRecord(authenticatedUid, idToken))) {
-      return res.status(429).json({
-        success: false,
-        error: {
-          code: 'RATE_LIMIT_EXCEEDED',
-          message: 'Too many AI requests. Please try again in a few moments.',
-        },
-        requestId,
-      });
+    if (
+      !(await enforceAuthenticatedRateLimit(req, res, {
+        bucket: 'ai',
+        uid: authenticatedUid,
+        idToken,
+        errorCode: 'RATE_LIMIT_EXCEEDED',
+        message: 'Too many AI requests. Please try again in a few moments.',
+      }))
+    ) {
+      return res;
     }
 
     const {
@@ -226,7 +227,17 @@ export async function generateCoverLetterController(
       });
     }
 
-    const ai = getGeminiClient();
+    const safePromptRole = sanitizePromptDelimiterTags(safeRole);
+    const safePromptCandidateName = sanitizePromptDelimiterTags(safeCandidateName);
+    const safePromptCompanyName = sanitizePromptDelimiterTags(safeCompanyName);
+    const safePromptRecipientName = sanitizePromptDelimiterTags(safeRecipientName);
+    const wrappedNotes = safeCustomNotes
+      ? wrapUntrustedPromptContent('USER_NOTES', safeCustomNotes)
+      : '';
+    const wrappedJobDesc = wrapUntrustedPromptContent('JOB_DESCRIPTION', trimmedJobDesc);
+    const wrappedResume = wrapUntrustedPromptContent('CANDIDATE_RESUME', candidateResumeText, {
+      maxChars: 24000,
+    });
 
     const systemInstruction = `You are a world-class executive recruiter, career strategist, and master cover letter writer.
 Your mission is to craft a highly compelling, tailored, single-page cover letter connecting a candidate's genuine resume credentials with the specific demands of a target job description.
@@ -245,102 +256,88 @@ CRITICAL INTEGRITY & ANTI-FABRICATION MANDATES:
    - Formal: Professional, polished, structured, deferential, and traditional.
    - Confident: Assertive, impactful, value-driven, proactive, highlighting demonstrated accomplishments.
    - Conversational: Engaging, approachable, authentic, warm, while remaining thoroughly professional.
-   - Technical: Focused on engineering precision, architecture, methodology, problem-solving depth, and tool ecosystems.`;
+   - Technical: Focused on engineering precision, architecture, methodology, problem-solving depth, and tool ecosystems.
+9. Return strictly valid JSON with keys: recipient, company, role, letterBody, highlightsUsed (string[]), toneApplied, wordCount (integer).`;
 
     const userPrompt = `Please write a tailored cover letter for the following position and candidate:
 
-Target Position: ${safeRole}
-${safeCandidateName ? `Candidate Name: ${safeCandidateName}` : ''}
-${safeCompanyName ? `Target Company: ${safeCompanyName}` : ''}
-${safeRecipientName ? `Addressed Recipient: ${safeRecipientName}` : ''}
+Target Position: ${safePromptRole}
+${safePromptCandidateName ? `Candidate Name: ${safePromptCandidateName}` : ''}
+${safePromptCompanyName ? `Target Company: ${safePromptCompanyName}` : ''}
+${safePromptRecipientName ? `Addressed Recipient: ${safePromptRecipientName}` : ''}
 Tone Required: ${selectedTone}
-${safeCustomNotes ? `<USER_NOTES>\n${safeCustomNotes}\n</USER_NOTES>` : ''}
+${wrappedNotes}
 
-<JOB_DESCRIPTION>
-${trimmedJobDesc}
-</JOB_DESCRIPTION>
+${wrappedJobDesc}
 
-<CANDIDATE_RESUME>
-${candidateResumeText}
-</CANDIDATE_RESUME>`;
+${wrappedResume}`;
 
-    const geminiCall = async () => {
-      const response = await ai.models.generateContent({
-        model: getGeminiModel(),
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          temperature: 0.35,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              recipient: {
-                type: Type.STRING,
-                description:
-                  'The salutation name or team title (e.g., "Dear Hiring Team" or "Dear Jane Doe")',
-              },
-              company: {
-                type: Type.STRING,
-                description: 'The company name if identified or provided, or null if unknown',
-              },
-              role: {
-                type: Type.STRING,
-                description: 'Target job title',
-              },
-              letterBody: {
-                type: Type.STRING,
-                description:
-                  'The full formatted cover letter text with proper paragraph breaks, salutation, body paragraphs, and professional closing with sign-off.',
-              },
-              highlightsUsed: {
-                type: Type.ARRAY,
-                description:
-                  'Key skills, accomplishments, or metrics from the resume featured in the letter',
-                items: { type: Type.STRING },
-              },
-              toneApplied: {
-                type: Type.STRING,
-                description: 'Formal, Confident, Conversational, or Technical',
-              },
-              wordCount: {
-                type: Type.INTEGER,
-                description: 'Actual word count of the letter body',
-              },
-            },
-            required: [
-              'recipient',
-              'role',
-              'letterBody',
-              'highlightsUsed',
-              'toneApplied',
-              'wordCount',
-            ],
-          },
+    const coverLetterSchema = {
+      type: Type.OBJECT,
+      properties: {
+        recipient: {
+          type: Type.STRING,
+          description:
+            'The salutation name or team title (e.g., "Dear Hiring Team" or "Dear Jane Doe")',
         },
-      });
-
-      const text = response.text;
-      if (!text) {
-        throw new Error('Empty response received from AI model');
-      }
-      const parsed = safeParseJson<any>(text);
-      if (!parsed) {
-        throw new Error('Empty or invalid JSON response received from AI model');
-      }
-      return parsed;
+        company: {
+          type: Type.STRING,
+          description: 'The company name if identified or provided, or null if unknown',
+        },
+        role: {
+          type: Type.STRING,
+          description: 'Target job title',
+        },
+        letterBody: {
+          type: Type.STRING,
+          description:
+            'The full formatted cover letter text with proper paragraph breaks, salutation, body paragraphs, and professional closing with sign-off.',
+        },
+        highlightsUsed: {
+          type: Type.ARRAY,
+          description:
+            'Key skills, accomplishments, or metrics from the resume featured in the letter',
+          items: { type: Type.STRING },
+        },
+        toneApplied: {
+          type: Type.STRING,
+          description: 'Formal, Confident, Conversational, or Technical',
+        },
+        wordCount: {
+          type: Type.INTEGER,
+          description: 'Actual word count of the letter body',
+        },
+      },
+      required: [
+        'recipient',
+        'role',
+        'letterBody',
+        'highlightsUsed',
+        'toneApplied',
+        'wordCount',
+      ],
     };
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), 45000)
-    );
-
-    const parsedResult = await Promise.race([
-      callGeminiServiceWithRetry(geminiCall, requestId, 2, () => {
+    const { response } = await executeGeminiJsonWithFallback({
+      requestId,
+      contents: userPrompt,
+      systemInstruction,
+      responseSchema: coverLetterSchema,
+      temperature: 0.35,
+      maxOutputTokens: 2048,
+      onRetry: () => {
         metrics.geminiRetries++;
-      }),
-      timeoutPromise,
-    ]);
+      },
+    });
+
+    const text = response?.text;
+    if (!text) {
+      throw new Error('Empty response received from AI model');
+    }
+    const parsedResult = safeParseJson<any>(text);
+    if (!parsedResult) {
+      throw new Error('Empty or invalid JSON response received from AI model');
+    }
 
     const rawLetterBody = String(parsedResult.letterBody || '').trim();
     const computedWordCount = rawLetterBody ? rawLetterBody.split(/\s+/).filter(Boolean).length : 0;
@@ -415,6 +412,14 @@ export async function exportCoverLetterPdfController(
       invalidTokenMessage: 'Invalid or expired authentication token.',
     });
     if (!auth) return;
+
+    const allowed = await enforceAuthenticatedRateLimit(req, res, {
+      bucket: 'export_pdf',
+      uid: auth.uid,
+      idToken: auth.idToken,
+      message: 'Too many PDF export requests. Please try again shortly.',
+    });
+    if (!allowed) return;
 
     const { letterBody, candidateName, recipientName, companyName, targetRole, tone } =
       req.body || {};

@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
 import { ToastMessage, ToastType } from '../../types';
 import { cn } from '../../lib/utils';
@@ -74,38 +73,33 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         aria-live="assertive"
         className="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none sm:bottom-6 sm:right-6"
       >
-        <AnimatePresence>
-          {toasts.map((item) => (
-            <motion.div
-              key={item.id}
-              initial={{ opacity: 0, y: 20, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }}
-              className={cn(
-                'pointer-events-auto flex items-start gap-3 p-4 bg-white rounded-xl shadow-lg border border-slate-200/90 text-slate-800 backdrop-blur-xs'
+        {toasts.map((item) => (
+          <div
+            key={item.id}
+            className={cn(
+              'pointer-events-auto flex items-start gap-3 p-4 bg-white rounded-xl shadow-lg border border-slate-200/90 text-slate-800 backdrop-blur-xs transition-all duration-150 animate-in fade-in slide-in-from-bottom-2'
+            )}
+          >
+            <div className="pt-0.5">{getIcon(item.type)}</div>
+            <div className="flex-1 min-w-0 pr-1">
+              <h4 className="text-xs font-bold text-slate-900 leading-tight">
+                {item.title}
+              </h4>
+              {item.description && (
+                <p className="text-xs text-slate-600 mt-1 leading-normal">
+                  {item.description}
+                </p>
               )}
+            </div>
+            <button
+              onClick={() => removeToast(item.id)}
+              className="text-slate-400 hover:text-slate-600 rounded p-1 transition-colors -mr-1"
+              aria-label="Dismiss notification"
             >
-              <div className="pt-0.5">{getIcon(item.type)}</div>
-              <div className="flex-1 min-w-0 pr-1">
-                <h4 className="text-xs font-bold text-slate-900 leading-tight">
-                  {item.title}
-                </h4>
-                {item.description && (
-                  <p className="text-xs text-slate-600 mt-1 leading-normal">
-                    {item.description}
-                  </p>
-                )}
-              </div>
-              <button
-                onClick={() => removeToast(item.id)}
-                className="text-slate-400 hover:text-slate-600 rounded p-1 transition-colors -mr-1"
-                aria-label="Dismiss notification"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </motion.div>
-          ))}
-        </AnimatePresence>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ))}
       </div>
     </ToastContext.Provider>
   );

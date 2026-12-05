@@ -68,32 +68,36 @@ export const DashboardPage: React.FC = () => {
   const hasRealAnalyses = userAnalyses.length > 0;
   const rawLatest = hasRealAnalyses ? userAnalyses[0] : null;
 
-  // Format real latest analysis
+  // Format real latest analysis defensively (guarding against partial/legacy Firestore docs)
+  const latestStrengthsList = Array.isArray(rawLatest?.strengths) ? rawLatest.strengths : [];
+  const latestWeaknessesList = Array.isArray(rawLatest?.weaknesses) ? rawLatest.weaknesses : [];
+
   const latestAnalysis = rawLatest
     ? {
         id: rawLatest.id,
-        fileName: rawLatest.resumeFileName,
-        targetJobTitle: rawLatest.targetRole,
-        overallScore: rawLatest.overallScore,
-        atsScore: rawLatest.atsScore,
-        skillsScore: rawLatest.skillsScore ?? 75,
-        formatScore: rawLatest.formattingScore ?? 80,
+        fileName: rawLatest.resumeFileName || 'Analyzed Resume',
+        targetJobTitle: rawLatest.targetRole || 'Target Role',
+        overallScore: Number(rawLatest.overallScore) || 0,
+        atsScore: Number(rawLatest.atsScore) || 0,
+        skillsScore: Number(rawLatest.skillsScore ?? 75) || 0,
+        formatScore: Number(rawLatest.formattingScore ?? 80) || 0,
         analysisDate: rawLatest.createdAt,
         topStrengths:
-          rawLatest.topStrengths && rawLatest.topStrengths.length > 0
+          Array.isArray(rawLatest.topStrengths) && rawLatest.topStrengths.length > 0
             ? rawLatest.topStrengths
-            : rawLatest.strengths.slice(0, 3).map((s) => s.title),
+            : latestStrengthsList.slice(0, 3).map((s) => s?.title || '').filter(Boolean),
         topImprovements:
-          rawLatest.topImprovements && rawLatest.topImprovements.length > 0
+          Array.isArray(rawLatest.topImprovements) && rawLatest.topImprovements.length > 0
             ? rawLatest.topImprovements
-            : rawLatest.weaknesses.slice(0, 2).map((w) => w.title),
+            : latestWeaknessesList.slice(0, 2).map((w) => w?.title || '').filter(Boolean),
       }
     : null;
 
   // Calculate real metrics if available
   const avgAtsScore = hasRealAnalyses
     ? Math.round(
-        userAnalyses.reduce((acc, curr) => acc + curr.atsScore, 0) / userAnalyses.length
+        userAnalyses.reduce((acc, curr) => acc + (Number(curr?.atsScore) || 0), 0) /
+          userAnalyses.length
       )
     : 0;
 
@@ -377,13 +381,23 @@ export const DashboardPage: React.FC = () => {
                         {job.matchScore || job.matchPercentage || 0}%
                       </Badge>
                     </div>
-                    {job.matchingSkills && job.matchingSkills.length > 0 && (
+                    {Array.isArray(job.matchingSkills) && job.matchingSkills.length > 0 && (
                       <div className="flex flex-wrap gap-1">
-                        {job.matchingSkills.slice(0, 3).map((skill, i) => (
-                          <span key={i} className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
-                            {skill}
-                          </span>
-                        ))}
+                        {job.matchingSkills.slice(0, 3).map((skillItem, i) => {
+                          const skillLabel =
+                            typeof skillItem === 'string'
+                              ? skillItem
+                              : (skillItem as { skill?: string } | null)?.skill || '';
+                          if (!skillLabel) return null;
+                          return (
+                            <span
+                              key={i}
+                              className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded"
+                            >
+                              {skillLabel}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

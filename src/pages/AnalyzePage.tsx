@@ -376,7 +376,7 @@ export const AnalyzePage: React.FC = () => {
         if (file.rawFile) {
           // CASE 1: User uploaded a new real file (PDF or DOCX)
           try {
-            toast.info('Uploading...', 'Syncing resume to cloud storage...');
+            toast.info('Uploading...', 'Saving resume to private encrypted session storage...');
 
             const savedResume = await uploadResume(file.rawFile, {
               targetRole: targetRole.trim(),
@@ -385,11 +385,22 @@ export const AnalyzePage: React.FC = () => {
             });
 
             savedResumeId = savedResume.id;
-            savedDownloadUrl = savedResume.downloadUrl;
-            toast.success('Upload Successful', 'Resume saved to cloud storage.');
+            savedDownloadUrl = savedResume.downloadUrl || '';
+            toast.success('Upload Successful', 'Resume saved securely.');
           } catch (uploadError) {
-            console.warn('[AnalyzePage] Cloud storage upload failed or offline; saving locally and proceeding with analysis:', uploadError);
-            // Non-fatal: create local resume record so analysis proceeds seamlessly!
+            const errMsg = uploadError instanceof Error ? uploadError.message : String(uploadError);
+            const isHardValidationOrQuotaError =
+              /signature|unsupported file format|exceeds|quota|empty|authentication required|permission/i.test(
+                errMsg
+              );
+            if (isHardValidationOrQuotaError) {
+              setFileError(errMsg);
+              toast.error('Upload Rejected', errMsg);
+              return;
+            }
+
+            console.warn('[AnalyzePage] Private storage upload unavailable; proceeding with local session:', uploadError);
+            // Non-fatal network outage fallback: create explicit local-only record without claiming cloud persistence
             const localResumeId = `local-${Date.now()}`;
             savedResumeId = localResumeId;
             saveLocalResume(currentUser.uid, {
@@ -406,9 +417,9 @@ export const AnalyzePage: React.FC = () => {
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             });
-            toast.info(
-              'Cloud Sync Deferred',
-              'Proceeding with AI analysis using local session.'
+            toast.warning(
+              'Local Session Only',
+              'Private cloud storage is temporarily unreachable; file is not persisted remotely.'
             );
           }
         } else if (savedResumeId) {
@@ -508,11 +519,10 @@ export const AnalyzePage: React.FC = () => {
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
                 onClick={handleReplaceFile}
-                className={`relative border-2 border-dashed rounded-2xl p-8 text-center transition-all cursor-pointer ${
-                  isDragging
+                className={`relative border-2 border-dashed rounded-2xl p-8 text-center transition-all cursor-pointer ${isDragging
                     ? 'border-indigo-500 bg-indigo-50/50'
                     : 'border-slate-300 hover:border-indigo-400 bg-slate-50/50 hover:bg-slate-50'
-                }`}
+                  }`}
               >
                 <div className="space-y-3">
                   <div className="w-12 h-12 mx-auto rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100">
@@ -632,12 +642,13 @@ export const AnalyzePage: React.FC = () => {
                   <div className="mt-3 p-3.5 rounded-xl border border-indigo-100 bg-indigo-50/20 space-y-2 animate-in fade-in duration-150">
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
                       <span>Refine or fix any extracted bullet points before scanning:</span>
-                      <span className="font-mono">{extractedText.length} chars</span>
+                      <span className="font-mono">{extractedText.length.toLocaleString()} / 50,000 chars</span>
                     </div>
                     <Textarea
                       rows={8}
+                      maxLength={50000}
                       value={extractedText}
-                      onChange={(e) => setExtractedText(e.target.value)}
+                      onChange={(e) => setExtractedText(e.target.value.slice(0, 50000))}
                       placeholder="Extracted resume text..."
                       className="font-mono text-xs bg-white text-slate-800 leading-relaxed"
                     />
@@ -694,11 +705,10 @@ export const AnalyzePage: React.FC = () => {
                         key={role}
                         type="button"
                         onClick={() => handleRoleSelect(role)}
-                        className={`text-xs px-2.5 py-1 rounded-lg transition-all cursor-pointer font-medium ${
-                          targetRole === role
+                        className={`text-xs px-2.5 py-1 rounded-lg transition-all cursor-pointer font-medium ${targetRole === role
                             ? 'bg-indigo-600 text-white shadow-xs'
                             : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200/60'
-                        }`}
+                          }`}
                       >
                         {role}
                       </button>

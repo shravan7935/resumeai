@@ -202,4 +202,19 @@ describe('Server Export Endpoints & Zero-Trust Access Control', () => {
       expect(res.headers['content-disposition']).toContain('.pdf');
     });
   });
+
+  it('rejects JWT tokens passed via URL query strings (?token=) on export routes', async () => {
+    recentAnalysesCache.set('analysis-query-leak', {
+      id: 'analysis-query-leak',
+      userId: 'user-owner',
+      targetRole: 'Software Engineer',
+    });
+
+    const res = await request(app).get(
+      '/api/analyses/analysis-query-leak/export/pdf?token=valid.jwt.token'
+    );
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('AUTH_REQUIRED');
+  });
 });

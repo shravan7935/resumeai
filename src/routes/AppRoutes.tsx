@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, ComponentType } from 'react';
 import { Routes, Route } from 'react-router-dom';
 import { PublicLayout } from '../layouts/PublicLayout';
 import { AppLayout } from '../layouts/AppLayout';
@@ -11,26 +11,73 @@ import { useAuth } from '../context/AuthContext';
 import { LandingPage } from '../pages/LandingPage';
 import { AuthPage } from '../pages/AuthPage';
 
+const CHUNK_RELOAD_STORAGE_KEY = 'resumeai_chunk_reload_at';
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    const delays = [250, 750];
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const mod = await importer();
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.removeItem(CHUNK_RELOAD_STORAGE_KEY);
+          } catch {
+            // Ignore sessionStorage errors
+          }
+        }
+        return mod;
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+        }
+      }
+    }
+
+    // If a stale chunk or dev-server restart persisted across retries, trigger a single guarded reload
+    if (typeof window !== 'undefined') {
+      try {
+        const lastReloadRaw = window.sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY);
+        const lastReloadAt = lastReloadRaw ? Number(lastReloadRaw) : 0;
+        if (!lastReloadAt || Date.now() - lastReloadAt > 15_000) {
+          window.sessionStorage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(Date.now()));
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        // Ignore sessionStorage errors and let RouteErrorBoundary render fallback
+      }
+    }
+
+    throw lastError;
+  });
+}
+
 // Lazy-loaded public demo & knowledge routes
-const DemoDashboardPage = lazy(() => import('../pages/DemoDashboardPage'));
-const DemoAnalysisPage = lazy(() => import('../pages/DemoAnalysisPage'));
-const DemoJobMatchPage = lazy(() => import('../pages/DemoJobMatchPage'));
-const HelpPage = lazy(() => import('../pages/HelpPage'));
+const DemoDashboardPage = lazyWithRetry(() => import('../pages/DemoDashboardPage'));
+const DemoAnalysisPage = lazyWithRetry(() => import('../pages/DemoAnalysisPage'));
+const DemoJobMatchPage = lazyWithRetry(() => import('../pages/DemoJobMatchPage'));
+const HelpPage = lazyWithRetry(() => import('../pages/HelpPage'));
 
 // Lazy-loaded authenticated application routes
-const DashboardPage = lazy(() => import('../pages/DashboardPage'));
-const AnalyzePage = lazy(() => import('../pages/AnalyzePage'));
-const AnalyzingPage = lazy(() => import('../pages/AnalyzingPage'));
-const ResultsPage = lazy(() => import('../pages/ResultsPage'));
-const JobMatchPage = lazy(() => import('../pages/JobMatchPage'));
-const HistoryPage = lazy(() => import('../pages/HistoryPage'));
-const SettingsPage = lazy(() => import('../pages/SettingsPage'));
-const RecommendationsPage = lazy(() => import('../pages/RecommendationsPage'));
-const ComparisonPage = lazy(() => import('../pages/ComparisonPage'));
-const SkillGapPage = lazy(() => import('../pages/SkillGapPage'));
-const JobTrackerPage = lazy(() => import('../pages/JobTrackerPage'));
-const PlaceholderPage = lazy(() => import('../pages/PlaceholderPage'));
-const NotFoundPage = lazy(() => import('../pages/NotFoundPage'));
+const DashboardPage = lazyWithRetry(() => import('../pages/DashboardPage'));
+const AnalyzePage = lazyWithRetry(() => import('../pages/AnalyzePage'));
+const AnalyzingPage = lazyWithRetry(() => import('../pages/AnalyzingPage'));
+const ResultsPage = lazyWithRetry(() => import('../pages/ResultsPage'));
+const JobMatchPage = lazyWithRetry(() => import('../pages/JobMatchPage'));
+const HistoryPage = lazyWithRetry(() => import('../pages/HistoryPage'));
+const SettingsPage = lazyWithRetry(() => import('../pages/SettingsPage'));
+const RecommendationsPage = lazyWithRetry(() => import('../pages/RecommendationsPage'));
+const ComparisonPage = lazyWithRetry(() => import('../pages/ComparisonPage'));
+const SkillGapPage = lazyWithRetry(() => import('../pages/SkillGapPage'));
+const JobTrackerPage = lazyWithRetry(() => import('../pages/JobTrackerPage'));
+const PlaceholderPage = lazyWithRetry(() => import('../pages/PlaceholderPage'));
+const NotFoundPage = lazyWithRetry(() => import('../pages/NotFoundPage'));
 
 const HelpRouteLayout: React.FC = () => {
   const { isAuthenticated } = useAuth();

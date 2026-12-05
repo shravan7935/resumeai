@@ -1246,3 +1246,5 @@ export const SkillGapPage: React.FC = () => {
     </div>
   );
 };
+
+export default SkillGapPage;

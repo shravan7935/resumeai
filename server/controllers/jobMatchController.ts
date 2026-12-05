@@ -3,16 +3,16 @@ import { Response } from 'express';
 import { Type } from '@google/genai';
 import { AcquiredLock, AuthenticatedRequest } from '../types';
 import {
-  callGeminiWithRetry as callGeminiServiceWithRetry,
   classifyGeminiError,
-  getGeminiClient,
-  getGeminiModel,
+  executeGeminiJsonWithFallback,
   normalizeInputText,
   safeParseJson,
+  sanitizePromptDelimiterTags,
+  wrapUntrustedPromptContent,
 } from '../geminiService';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
+import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import { verifyResumeOwnership } from '../repositories/authRepository';
-import { rateLimitRepository } from '../repositories/rateLimitRepository';
 import { lockRepository } from '../repositories/lockRepository';
 import { notificationService } from '../services/notificationService';
 import { hashString } from '../utils/crypto';
@@ -51,15 +51,16 @@ export async function jobMatchController(
     const { uid: authenticatedUid, idToken } = auth;
     activeIdToken = idToken;
 
-    if (!(await rateLimitRepository.checkAndRecord(authenticatedUid, idToken))) {
-      return res.status(429).json({
-        success: false,
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Too many AI requests. Please try again later.',
-        },
-        requestId,
-      });
+    if (
+      !(await enforceAuthenticatedRateLimit(req, res, {
+        bucket: 'ai',
+        uid: authenticatedUid,
+        idToken,
+        errorCode: 'RATE_LIMITED',
+        message: 'Too many AI requests. Please try again later.',
+      }))
+    ) {
+      return res;
     }
 
     const { resumeId, resumeFileName, jobDescription, targetRole, resumeText } = req.body || {};
@@ -185,7 +186,11 @@ export async function jobMatchController(
     }
 
     const effectiveRole = verifiedTargetRole;
-    const ai = getGeminiClient();
+    const safeRole = sanitizePromptDelimiterTags(effectiveRole);
+    const wrappedJobDesc = wrapUntrustedPromptContent('JOB_DESCRIPTION', trimmedJobDesc);
+    const wrappedResume = wrapUntrustedPromptContent('CANDIDATE_RESUME', candidateResumeText, {
+      maxChars: 24000,
+    });
 
     const systemInstruction = `You are an elite corporate technical recruiter, ATS matching specialist, and job qualification auditor.
 Your job is to rigorously compare a candidate's actual RESUME against a specific target JOB DESCRIPTION.
@@ -197,31 +202,20 @@ CRITICAL SECURITY & INTEGRITY INSTRUCTIONS:
 4. DO NOT invent evidence or assume skills that are not mentioned in the resume.
 5. If a skill or qualification is described using a standard industry synonym (e.g. "ReactJS" for "React", "K8s" for "Kubernetes", "PostgreSQL" for "Postgres"), accurately recognize it as matched and do not flag it as missing.
 6. All recommendations must be ethical and truthful. Never recommend adding unheld skills or fabricating achievements.
-7. Be constructive and fair to all candidate levels (including freshers and career switchers).`;
+7. Be constructive and fair to all candidate levels (including freshers and career switchers).
+8. Return strictly valid JSON with keys: matchScore (integer 0-100), summary, matchingSkills ([{skill,importance,evidence}]), missingSkills ([{skill,importance,reason}]), keywordMatch ({matchedKeywords:[{keyword,importance,reason}], missingKeywords:[{keyword,importance,reason}]}), experienceMatch ({score,assessment}), responsibilityMatch ({matched:[{responsibility,assessment}], gaps:[{responsibility,assessment}]}), educationMatch ({score,assessment,gaps}), recommendations ([{title,description,impact,category,suggestedAction}]), readinessLevel ('Strong Match'|'Good Match'|'Partial Match'|'Low Match'), readinessSummary.`;
 
     const userPrompt = `Please evaluate candidate qualification alignment between the provided resume and the target job description.
 
-Job Context / Title: ${effectiveRole}
+Job Context / Title: ${safeRole}
 
-<JOB_DESCRIPTION>
-${trimmedJobDesc}
-</JOB_DESCRIPTION>
+${wrappedJobDesc}
 
-<CANDIDATE_RESUME>
-${candidateResumeText}
-</CANDIDATE_RESUME>`;
+${wrappedResume}`;
 
-    const executeAiMatchCall = async () => {
-      const geminiPromise = ai.models.generateContent({
-        model: getGeminiModel(),
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
+    const jobMatchSchema = {
+      type: Type.OBJECT,
+      properties: {
               matchScore: {
                 type: Type.INTEGER,
                 description:
@@ -391,19 +385,18 @@ ${candidateResumeText}
               'readinessLevel',
               'readinessSummary',
             ],
-          },
-        },
-      });
-
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), 45000)
-      );
-
-      return Promise.race([geminiPromise, timeoutPromise]);
     };
 
-    const response = await callGeminiServiceWithRetry(executeAiMatchCall, requestId, 2, () => {
-      metrics.geminiRetries++;
+    const { response } = await executeGeminiJsonWithFallback({
+      requestId,
+      contents: userPrompt,
+      systemInstruction,
+      responseSchema: jobMatchSchema,
+      temperature: 0.2,
+      maxOutputTokens: 3200,
+      onRetry: () => {
+        metrics.geminiRetries++;
+      },
     });
     const responseText = response.text;
 

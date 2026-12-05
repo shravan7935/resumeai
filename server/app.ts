@@ -1,17 +1,24 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { getServerConfig } from './config/env';
+import {
+  getServerConfig,
+  validateHttpSecurityConfig,
+  validateStorageConfig,
+} from './config/env';
 import { validateGeminiConfig } from './geminiService';
 import {
+  corsMiddleware,
   requestCorrelationMiddleware,
   securityHeadersMiddleware,
 } from './middleware/securityHeaders';
 import { createApiRouter } from './routes/apiRoutes';
 import { rateLimitRepository } from './repositories/rateLimitRepository';
+import { getServiceAccountReadiness } from './repositories/firestoreClient';
 import { lockRepository } from './repositories/lockRepository';
 import { analysisCacheRepository } from './repositories/analysisCacheRepository';
 import { notificationWorker } from './services/notificationWorker';
+import { defaultResumeStorageProvider } from './services/resumeStorageService';
 
 const cfg = getServerConfig();
 
@@ -25,8 +32,10 @@ if (!geminiConfig.isValid) {
 export const app = express();
 
 app.disable('x-powered-by');
-app.use(securityHeadersMiddleware);
+app.set('trust proxy', cfg.trustProxy);
 app.use(requestCorrelationMiddleware);
+app.use(securityHeadersMiddleware);
+app.use(corsMiddleware);
 app.use(express.json({ limit: '2mb' }));
 app.use(createApiRouter());
 
@@ -36,6 +45,7 @@ if (!cfg.isTest) {
     rateLimitRepository.cleanupExpired(now);
     lockRepository.cleanupExpired(now);
     analysisCacheRepository.cleanupExpired(now);
+    void defaultResumeStorageProvider.cleanupStaleTempFiles?.();
   }, 5 * 60 * 1000);
 
   if (typeof cleanupTimer.unref === 'function') {
@@ -45,6 +55,36 @@ if (!cfg.isTest) {
 
 export async function startServer() {
   const runtimeCfg = getServerConfig();
+  validateHttpSecurityConfig(runtimeCfg);
+  validateStorageConfig(runtimeCfg);
+  app.set('trust proxy', runtimeCfg.trustProxy);
+
+  if (defaultResumeStorageProvider.checkWritable) {
+    const storageProbe = await defaultResumeStorageProvider.checkWritable();
+    if (!storageProbe.writable) {
+      const msg = `[ResumeAI Server] FATAL: Private resume storage directory is not writable (${storageProbe.errorCode || 'UNKNOWN'}). Set RESUME_STORAGE_DIR to a writable persistent mount.`;
+      if (runtimeCfg.isProduction) {
+        throw new Error(msg);
+      }
+      console.warn(msg);
+    }
+  }
+
+  if (runtimeCfg.isProduction) {
+    if (!geminiConfig.isValid) {
+      console.warn('[ResumeAI Server] ADVISORY: Production started without valid GEMINI_API_KEY.');
+    }
+    if (!(process.env.RESUME_STORAGE_DIR || '').trim()) {
+      console.warn(
+        '[ResumeAI Server] ADVISORY: RESUME_STORAGE_DIR is unset; using OS default storage directory. Configure an explicit persistent volume mount in production.'
+      );
+    }
+    if (!runtimeCfg.diagnosticsToken) {
+      console.warn(
+        '[ResumeAI Server] ADVISORY: HEALTH_DIAGNOSTICS_TOKEN is unset; /api/health/diagnostics remains disabled.'
+      );
+    }
+  }
 
   if (!runtimeCfg.isProduction) {
     const vite = await createViteServer({
@@ -61,6 +101,13 @@ export async function startServer() {
   }
 
   notificationWorker.start();
+
+  const saReadiness = await getServiceAccountReadiness();
+  if (runtimeCfg.persistentStateMode === 'firestore' && saReadiness !== 'authenticated') {
+    console.warn(
+      `[ResumeAI Server] WARNING: PERSISTENT_STATE_MODE=firestore is configured, but Firebase service account readiness is "${saReadiness}". Download your service-account JSON to FIREBASE_SERVICE_ACCOUNT_JSON or set PERSISTENT_STATE_MODE=auto for local fallback.`
+    );
+  }
 
   app.listen(runtimeCfg.port, '0.0.0.0', () => {
     console.log(

@@ -1,19 +1,18 @@
 import { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
+import { getServerConfig } from '../config/env';
+import { DOCX_MIME_TYPE, PDF_MIME_TYPE } from '../utils/fileValidation';
 
 export const resumeUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5MB limit
+    fileSize: getServerConfig().maxResumeFileSizeBytes, // 5MB default limit
   },
   fileFilter: (_req, file, cb) => {
     const nameLower = file.originalname.toLowerCase();
-    const isPdf = nameLower.endsWith('.pdf') || file.mimetype === 'application/pdf';
-    const isDocx =
-      nameLower.endsWith('.docx') ||
-      file.mimetype ===
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-      file.mimetype === 'application/msword';
+    const mimeLower = (file.mimetype || '').toLowerCase();
+    const isPdf = nameLower.endsWith('.pdf') || mimeLower === PDF_MIME_TYPE;
+    const isDocx = nameLower.endsWith('.docx') || mimeLower === DOCX_MIME_TYPE;
 
     if (isPdf || isDocx) {
       cb(null, true);

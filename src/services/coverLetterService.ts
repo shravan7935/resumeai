@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
   CoverLetterRequest,
   CoverLetterResult,
@@ -193,47 +194,12 @@ export async function getUserCoverLetters(limitCount: number = 20): Promise<Save
 
     return letters;
   } catch (err) {
-    console.warn('Cover letter query composite order fallback:', err);
-    try {
-      const fallbackQuery = query(
-        collection(db, 'coverLetters'),
-        where('userId', '==', currentUser.uid)
+    const classified = logFirestoreDiagnostic('CoverLetterService.getUserCoverLetters', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new CoverLetterError(classified.userMessage, classified.httpStatus),
+        err
       );
-
-      const snapshot = await getDocs(fallbackQuery);
-      const letters: SavedCoverLetter[] = [];
-
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data() as SavedCoverLetter;
-        letters.push({
-          ...data,
-          id: docSnap.id,
-        });
-      });
-
-      // Sort in memory by createdAt descending
-      letters.sort((a, b) => {
-        const timeA =
-          a.createdAt &&
-          typeof a.createdAt === 'object' &&
-          'toMillis' in (a.createdAt as { toMillis: () => number })
-            ? (a.createdAt as { toMillis: () => number }).toMillis()
-            : new Date(String(a.createdAt || 0)).getTime();
-        const timeB =
-          b.createdAt &&
-          typeof b.createdAt === 'object' &&
-          'toMillis' in (b.createdAt as { toMillis: () => number })
-            ? (b.createdAt as { toMillis: () => number }).toMillis()
-            : new Date(String(b.createdAt || 0)).getTime();
-        return timeB - timeA;
-      });
-
-      if (letters.length > 0) {
-        letters.forEach((l) => saveLocalCoverLetter(currentUser.uid, l));
-        return letters.slice(0, effectiveLimit);
-      }
-    } catch (fallbackErr) {
-      console.warn('Failed to load user cover letters from Firestore:', fallbackErr);
     }
   }
 
@@ -268,7 +234,13 @@ export async function getCoverLetterById(id: string): Promise<SavedCoverLetter |
       }
     }
   } catch (err) {
-    console.warn('[CoverLetterService] Firestore getCoverLetterById fallback to localStore:', err);
+    const classified = logFirestoreDiagnostic('CoverLetterService.getCoverLetterById', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new CoverLetterError(classified.userMessage, classified.httpStatus),
+        err
+      );
+    }
   }
 
   const locals = getLocalCoverLetters(currentUser.uid);

@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
   Analysis,
   RecommendationAction,
@@ -89,8 +90,11 @@ export async function getRecommendationActions(
     // Initialize from analysis data if no actions exist yet
     return await initializeRecommendationActions(analysis);
   } catch (err) {
-    console.error('Error fetching recommendation actions:', err);
-    throw new RecommendationError('Unable to load your recommendations. Please try again.');
+    const classified = logFirestoreDiagnostic('RecommendationService.getRecommendationActions', err);
+    throw withErrorCause(
+      new RecommendationError(classified.userMessage, classified.httpStatus),
+      err
+    );
   }
 }
 
@@ -281,8 +285,11 @@ export async function updateRecommendationStatus(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    console.error(`Error updating recommendation action ${actionId}:`, err);
-    throw new RecommendationError('Unable to update action status. Please try again.');
+    const classified = logFirestoreDiagnostic('RecommendationService.updateRecommendationStatus', err);
+    throw withErrorCause(
+      new RecommendationError(classified.userMessage, classified.httpStatus),
+      err
+    );
   }
 }
 

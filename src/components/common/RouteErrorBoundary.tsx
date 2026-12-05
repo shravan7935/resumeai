@@ -8,6 +8,19 @@ interface RouteErrorBoundaryProps {
 
 interface RouteErrorBoundaryState {
   hasError: boolean;
+  isChunkLoadError: boolean;
+  errorMessage: string;
+}
+
+function isModuleLoadError(error: Error): boolean {
+  const msg = (error?.message || '').toLowerCase();
+  return (
+    error?.name === 'ChunkLoadError' ||
+    msg.includes('dynamically imported module') ||
+    msg.includes('importing a module script failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('outdated optimize dep')
+  );
 }
 
 export class RouteErrorBoundary extends React.Component<
@@ -24,19 +37,28 @@ export class RouteErrorBoundary extends React.Component<
 
   constructor(props: RouteErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, isChunkLoadError: false, errorMessage: '' };
   }
 
-  static getDerivedStateFromError(): RouteErrorBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error): RouteErrorBoundaryState {
+    return {
+      hasError: true,
+      isChunkLoadError: isModuleLoadError(error),
+      errorMessage: error?.message || '',
+    };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('[RouteErrorBoundary] Failed to load route chunk:', error, info);
+    console.error('[RouteErrorBoundary] Route error:', error, info);
   }
 
   private handleRetry = (): void => {
-    this.setState({ hasError: false });
+    // React.lazy caches rejected module promises; a full reload is required to clear chunk load errors.
+    if (this.state.isChunkLoadError && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
+    this.setState({ hasError: false, isChunkLoadError: false, errorMessage: '' });
   };
 
   private handleReload = (): void => {
@@ -56,8 +78,15 @@ export class RouteErrorBoundary extends React.Component<
             <div className="space-y-1">
               <h2 className="text-base font-bold text-slate-900">Unable to Load Page</h2>
               <p className="text-xs text-slate-500 leading-relaxed">
-                A page module failed to load. Check your connection and retry.
+                {this.state.isChunkLoadError
+                  ? 'A page module failed to load. Check your connection and retry.'
+                  : 'An unexpected error occurred while rendering this page.'}
               </p>
+              {import.meta.env.DEV && this.state.errorMessage && (
+                <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-mono text-rose-700 break-words">
+                  {this.state.errorMessage}
+                </p>
+              )}
             </div>
             <div className="flex items-center justify-center gap-2.5 pt-1">
               <Button

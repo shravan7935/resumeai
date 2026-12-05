@@ -20,14 +20,26 @@ export default defineConfig(() => {
             if (id.includes('pdfjs-dist')) {
               return 'vendor-pdf';
             }
-            if (id.includes('mammoth') || id.includes('jszip')) {
+            if (id.includes('jszip')) {
+              return 'vendor-jszip';
+            }
+            if (id.includes('mammoth')) {
               return 'vendor-docx';
             }
-            if (id.includes('firebase') || id.includes('@firebase')) {
-              return 'vendor-firebase';
+            if (id.includes('firebase/firestore') || id.includes('@firebase/firestore')) {
+              return 'vendor-firebase-firestore';
             }
-            if (id.includes('/motion/') || id.includes('\\motion\\') || id.includes('framer-motion')) {
-              return 'vendor-motion';
+            if (id.includes('firebase/auth') || id.includes('@firebase/auth')) {
+              return 'vendor-firebase-auth';
+            }
+            if (id.includes('firebase/storage') || id.includes('@firebase/storage')) {
+              return 'vendor-firebase-storage';
+            }
+            if (id.includes('firebase/app-check') || id.includes('@firebase/app-check')) {
+              return 'vendor-firebase-appcheck';
+            }
+            if (id.includes('firebase') || id.includes('@firebase')) {
+              return 'vendor-firebase-core';
             }
             if (id.includes('lucide-react')) {
               return 'vendor-icons';

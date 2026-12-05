@@ -78,7 +78,7 @@ export class NotificationService {
       return { enqueued: false, reason: 'preference_disabled' };
     }
 
-    if (!this.repo.canSendNotification(input.userId, now)) {
+    if (!(await this.repo.canSendNotification(input.userId, now, { idToken: input.idToken }))) {
       return { enqueued: false, reason: 'rate_limited' };
     }
 

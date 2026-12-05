@@ -196,8 +196,11 @@ export interface Resume {
   fileName: string;
   fileType: string;
   fileSize: number;
+  storageProvider?: 'backend_fs' | 'firebase_storage';
+  storageKey?: string;
   storagePath: string;
   downloadUrl: string;
+  contentHash?: string;
   targetRole: string;
   experienceLevel: string;
   jobDescription?: string;

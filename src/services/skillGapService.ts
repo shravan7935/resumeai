@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
+import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
   SkillGapRequest,
   SkillGapResult,
@@ -212,7 +213,13 @@ export async function getUserSkillRoadmaps(limitCount: number = 30): Promise<Sav
     roadmaps.forEach((r) => saveLocalSkillRoadmap(currentUser.uid, r));
     return roadmaps;
   } catch (err) {
-    console.warn('[SkillGapService] Firestore query failed, falling back to localStore:', err);
+    const classified = logFirestoreDiagnostic('SkillGapService.getUserSkillRoadmaps', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new SkillGapError(classified.userMessage, classified.httpStatus),
+        err
+      );
+    }
     return getLocalSkillRoadmaps(currentUser.uid);
   }
 }
@@ -242,7 +249,13 @@ export async function getSkillRoadmapById(id: string): Promise<SavedSkillRoadmap
       }
     }
   } catch (err) {
-    console.warn('[SkillGapService] Firestore getDoc failed, checking localStore:', err);
+    const classified = logFirestoreDiagnostic('SkillGapService.getSkillRoadmapById', err);
+    if (!classified.shouldFallbackToLocal) {
+      throw withErrorCause(
+        new SkillGapError(classified.userMessage, classified.httpStatus),
+        err
+      );
+    }
   }
 
   const locals = getLocalSkillRoadmaps(currentUser.uid);
@@ -301,13 +314,6 @@ export async function updateRoadmapProgress(
     updatedAt: new Date().toISOString(),
   };
 
-  // Local storage update
-  updateLocalSkillRoadmap(userId, id, {
-    completedItemIds,
-    progressPercentage,
-    roadmapStages: updatedStages,
-  });
-
   if (currentUser) {
     try {
       const docRef = doc(db, 'skillRoadmaps', id);
@@ -324,8 +330,11 @@ export async function updateRoadmapProgress(
       });
       return merged;
     } catch (err) {
-      console.error('[SkillGapService] Firestore progress update failed:', err);
-      throw new SkillGapError('Failed to update roadmap progress in cloud storage.', 500);
+      const classified = logFirestoreDiagnostic('SkillGapService.updateRoadmapProgress', err);
+      throw withErrorCause(
+        new SkillGapError(classified.userMessage, classified.httpStatus),
+        err
+      );
     }
   }
 
@@ -385,8 +394,11 @@ export async function updateSkillRoadmap(
       updateLocalSkillRoadmap(userId, id, updates);
       return merged;
     } catch (err) {
-      console.error('[SkillGapService] Firestore updateDoc failed:', err);
-      throw new SkillGapError('Failed to update skill roadmap in cloud storage.', 500);
+      const classified = logFirestoreDiagnostic('SkillGapService.updateSkillRoadmap', err);
+      throw withErrorCause(
+        new SkillGapError(classified.userMessage, classified.httpStatus),
+        err
+      );
     }
   }
 
@@ -408,8 +420,11 @@ export async function deleteSkillRoadmap(id: string): Promise<void> {
       await deleteDoc(docRef);
       deleteLocalSkillRoadmap(currentUser.uid, id);
     } catch (err) {
-      console.error('[SkillGapService] Firestore deleteDoc failed:', err);
-      throw new SkillGapError('Failed to delete skill roadmap from cloud storage.', 500);
+      const classified = logFirestoreDiagnostic('SkillGapService.deleteSkillRoadmap', err);
+      throw withErrorCause(
+        new SkillGapError(classified.userMessage, classified.httpStatus),
+        err
+      );
     }
     return;
   }
