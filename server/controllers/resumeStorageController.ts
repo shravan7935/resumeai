@@ -133,15 +133,13 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
 
         const existingList = await metadataRepository.listByUser(uid, idToken);
 
-        // 1. Exact duplicate prevention (same hash, filename, role, level, JD, active)
+        // 1. Same-file active deduplication (same hash and filename for this user)
+        const targetFileName = path.basename(req.file!.originalname.trim() || validated.sanitizedFileName);
         const exactDuplicate = existingList.find(
           (rec) =>
             !rec.deletedAt &&
             rec.contentHash === validated.contentHash &&
-            rec.fileName === path.basename(req.file!.originalname.trim() || validated.sanitizedFileName) &&
-            rec.targetRole === targetRole &&
-            rec.experienceLevel === experienceLevel &&
-            (rec.jobDescription || '') === jobDescription &&
+            rec.fileName === targetFileName &&
             rec.storageProvider === 'backend_fs' &&
             Boolean(rec.storageKey)
         );
@@ -149,10 +147,26 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
         if (exactDuplicate && exactDuplicate.storageKey) {
           const blobExists = await storageProvider.existsObject(exactDuplicate.storageKey, uid);
           if (blobExists) {
+            const updatedRecord =
+              exactDuplicate.targetRole !== targetRole ||
+              exactDuplicate.experienceLevel !== experienceLevel ||
+              (exactDuplicate.jobDescription || '') !== jobDescription
+                ? await metadataRepository.update(
+                    exactDuplicate.id,
+                    uid,
+                    {
+                      targetRole,
+                      experienceLevel,
+                      jobDescription,
+                      updatedAt: new Date().toISOString(),
+                    },
+                    idToken
+                  )
+                : exactDuplicate;
             return res.status(200).json({
               success: true,
               deduplicated: true,
-              resume: exactDuplicate,
+              resume: updatedRecord,
               requestId,
             });
           }

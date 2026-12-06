@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Sparkles,
+  SlidersHorizontal,
   CheckCircle2,
   Clock,
   Zap,
-  AlertTriangle,
+  AlertCircle,
   ArrowRight,
   FileText,
   RefreshCw,
@@ -132,14 +132,14 @@ export const RecommendationsPage: React.FC = () => {
     totalActions > 0 ? Math.round((completedActions / totalActions) * 100) : 0;
 
   return (
-    <div id="recommendations-page" className="space-y-8 pb-12">
+    <div id="recommendations-page" className="space-y-6 pb-12">
       {/* Page Header */}
       <PageHeader
-        title="AI Recommendations & Action Center"
-        description="Prioritized fix checklist, Google XYZ bullet rewriting, and role-tailored action verbs to maximize your interview callback rate."
+        title="Resume Improvement Plan"
+        description="Step-by-step fixes and clearer wording to help your resume stand out to recruiters."
         badge={
           selectedAnalysis ? (
-            <Badge variant="primary" size="md">
+            <Badge variant="primary" size="sm">
               {selectedAnalysis.targetRole || 'General Resume'}
             </Badge>
           ) : undefined
@@ -249,13 +249,13 @@ export const RecommendationsPage: React.FC = () => {
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                   High Priority
                 </span>
-                <AlertTriangle className="w-4 h-4 text-rose-500" />
+                <AlertCircle className="w-4 h-4 text-rose-500" />
               </div>
               <div className="text-2xl sm:text-3xl font-extrabold text-slate-900">
                 {highPriorityActions}
               </div>
-              <p className="text-xs text-slate-500 mt-2">
-                Critical fixes that directly impact recruiter screening.
+              <p className="text-xs text-slate-500 mt-1.5">
+                Important fixes that improve screening results.
               </p>
             </Card>
 

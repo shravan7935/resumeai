@@ -132,6 +132,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const signOutHandler = useCallback(async () => {
     await signOutUser();
+    try {
+      window.sessionStorage.removeItem('resumeai_dashboard_session_choice');
+    } catch {
+      // Ignore storage errors
+    }
     setCurrentUser(null);
     setUserProfile(null);
   }, []);

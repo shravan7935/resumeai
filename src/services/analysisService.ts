@@ -664,22 +664,39 @@ export async function deleteAnalysis(
     throw new Error('You do not have permission to delete this analysis report.');
   }
 
-  // 2. Delete from Firestore with timeout protection (never hangs on reconnecting or offline state)
-  try {
-    const analysisDocRef = doc(db, 'analyses', cleanId);
-    const deletePromise = deleteDoc(analysisDocRef);
-    const timeoutPromise = new Promise<void>((resolve) =>
-      setTimeout(() => {
-        console.warn(`[AnalysisService] Firestore deleteDoc timed out after ${timeoutMs}ms for ${cleanId}; progressing with local removal.`);
-        resolve();
-      }, timeoutMs)
-    );
-    await Promise.race([deletePromise, timeoutPromise]);
-  } catch (err: any) {
-    if (err?.code === 'permission-denied') {
-      throw new Error('You do not have permission to delete this analysis report.');
+  // 2. Delete from Firestore with timeout protection (skip for local-only IDs)
+  if (!cleanId.startsWith('local-')) {
+    try {
+      const analysisDocRef = doc(db, 'analyses', cleanId);
+      const deletePromise = deleteDoc(analysisDocRef);
+      const timeoutPromise = new Promise<void>((resolve) =>
+        setTimeout(() => {
+          console.warn(`[AnalysisService] Firestore deleteDoc timed out after ${timeoutMs}ms for ${cleanId}; progressing with local removal.`);
+          resolve();
+        }, timeoutMs)
+      );
+      await Promise.race([deletePromise, timeoutPromise]);
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        // In Firestore rules, delete on a non-existent document returns permission-denied because resource is null.
+        // Collection queries with where('userId', '==', uid) return [] cleanly without throwing when a doc is absent.
+        let existsOwnedInCloud = false;
+        try {
+          const checkSnap = await getDocs(
+            query(collection(db, 'analyses'), where('userId', '==', uid), limit(50))
+          );
+          existsOwnedInCloud = checkSnap.docs.some((d) => d.id === cleanId);
+        } catch {
+          // Treat unreadable/absent remote doc cleanly if removing local record
+          existsOwnedInCloud = false;
+        }
+        if (existsOwnedInCloud) {
+          throw new Error('You do not have permission to delete this analysis report.');
+        }
+      } else {
+        console.warn('[AnalysisService] Firestore deleteDoc exception, progressing with local cache removal:', err);
+      }
     }
-    console.warn('[AnalysisService] Firestore deleteDoc exception, progressing with local cache removal:', err);
   }
 
   // 3. Clean up related recommendationActions belonging to this analysis

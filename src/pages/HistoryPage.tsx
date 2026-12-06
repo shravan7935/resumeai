@@ -39,7 +39,7 @@ export const HistoryPage: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { currentUser } = useAuth();
-  const { setCurrentAnalysis } = useAnalysis();
+  const { setCurrentAnalysis, analysisResult, setAnalysisResult } = useAnalysis();
 
   // Instant mount with synchronous cache if available
   const initialAnalyses = useMemo(() => {
@@ -279,6 +279,11 @@ export const HistoryPage: React.FC = () => {
 
       // Remove from comparison selection if this record was selected
       setSelectedForCompare((prev) => prev.filter((id) => id !== targetId));
+
+      if (analysisResult?.id === targetId) {
+        setAnalysisResult(null);
+        setCurrentAnalysis(null);
+      }
 
       toast.success('Analysis deleted successfully.');
       setDeleteTargetId(null);

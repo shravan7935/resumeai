@@ -455,6 +455,16 @@ export const AnalyzePage: React.FC = () => {
       };
 
       setCurrentAnalysis(payload);
+      if (currentUser?.uid && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(
+            'resumeai_dashboard_session_choice',
+            JSON.stringify({ uid: currentUser.uid, mode: 'active' })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
 
       navigate('/analyzing', {
         state: payload,
@@ -473,31 +483,26 @@ export const AnalyzePage: React.FC = () => {
     <div className="space-y-6 max-w-4xl mx-auto">
       <PageHeader
         title="Resume Analyzer"
-        description="Upload your resume and optionally match against a target job description to diagnose ATS compatibility, keyword density, and bullet point impact."
-        badge={
-          <Badge variant="primary" size="sm">
-            Interactive Scanner
-          </Badge>
-        }
+        description="Upload your resume to check formatting, keyword strength, and overall readiness."
       />
 
       <form onSubmit={handleStartAnalysis} className="space-y-6">
         {/* Step 1: Upload Resume */}
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <span className="flex items-center justify-center w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="min-w-0">
+                <CardTitle className="text-base flex items-center gap-2.5">
+                  <span className="flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white text-xs font-semibold shrink-0">
                     1
                   </span>
-                  Upload Resume Document
+                  <span>Upload Resume Document</span>
                 </CardTitle>
-                <CardDescription>
+                <CardDescription className="mt-1.5">
                   Supports PDF or DOCX formats (Max 5MB)
                 </CardDescription>
               </div>
-              <Badge variant="default" size="sm">
+              <Badge variant="default" size="sm" className="self-start shrink-0">
                 Single Column ATS Preferred
               </Badge>
             </div>
@@ -672,11 +677,11 @@ export const AnalyzePage: React.FC = () => {
         {/* Step 2: Target Position Information */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <span className="flex items-center justify-center w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold">
+            <CardTitle className="text-base flex items-center gap-2.5">
+              <span className="flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white text-xs font-semibold shrink-0">
                 2
               </span>
-              Target Job Specification
+              <span>Target Job Specification</span>
             </CardTitle>
             <CardDescription>
               Tailoring your resume against a specific target role provides accurate match percentages.

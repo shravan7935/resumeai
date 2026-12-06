@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   AlertCircle,
   ExternalLink,
-  Sparkles,
+  FileText,
   Unlink,
 } from 'lucide-react';
 import { updateProfile } from 'firebase/auth';
@@ -23,6 +23,9 @@ import { Modal } from '../components/ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useAnalysis } from '../context/AnalysisContext';
 import { useToast } from '../hooks/useToast';
+import { getUserResumes, deleteResume } from '../services/resumeService';
+import { formatDate } from '../lib/utils';
+import { Resume } from '../types';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -84,6 +87,48 @@ export const SettingsPage: React.FC = () => {
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  // Saved Resumes Library State
+  const [savedResumes, setSavedResumes] = useState<Resume[]>([]);
+  const [loadingResumes, setLoadingResumes] = useState(false);
+  const [deletingResumeId, setDeletingResumeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function loadSavedResumes() {
+      if (!currentUser) {
+        setSavedResumes([]);
+        return;
+      }
+      setLoadingResumes(true);
+      try {
+        const list = await getUserResumes(false, { throwOnError: false });
+        if (active) setSavedResumes(list);
+      } catch {
+        // Keep empty on transient load failure
+      } finally {
+        if (active) setLoadingResumes(false);
+      }
+    }
+    loadSavedResumes();
+    return () => {
+      active = false;
+    };
+  }, [currentUser]);
+
+  const handleDeleteSavedResume = async (resume: Resume) => {
+    setDeletingResumeId(resume.id);
+    try {
+      await deleteResume(resume.id);
+      setSavedResumes((prev) => prev.filter((r) => r.id !== resume.id));
+      toast.success('Resume Removed', `${resume.fileName} has been removed from your active resumes.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to delete resume.';
+      toast.error('Remove Failed', msg);
+    } finally {
+      setDeletingResumeId(null);
+    }
+  };
 
   // Synchronize state with authenticated profile
   useEffect(() => {
@@ -646,44 +691,91 @@ export const SettingsPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Danger Zone Card */}
-      <Card className="border-rose-200 bg-rose-50/20">
+      {/* Saved Resumes Management Card */}
+      <Card>
         <CardHeader>
-          <div className="flex items-center gap-2 text-rose-700">
-            <AlertTriangle className="w-5 h-5 text-rose-600" />
-            <CardTitle className="text-base text-rose-900">Danger Zone</CardTitle>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-5 h-5 text-sky-600" />
+              <CardTitle className="text-base">Saved Resumes ({savedResumes.length})</CardTitle>
+            </div>
           </div>
-          <CardDescription className="text-rose-700/80">
-            Irreversible actions for your account, stored resumes, and analysis history.
+          <CardDescription>
+            View where your uploaded resumes are stored and remove duplicate or outdated files.
           </CardDescription>
         </CardHeader>
 
         <CardContent>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-white border border-rose-200/80 shadow-xs">
-            <div className="space-y-1">
-              <h4 className="text-sm font-bold text-slate-900">Delete Account & Resumes</h4>
-              <p className="text-xs text-slate-500 max-w-xl">
-                Permanently purge your account, all uploaded resume documents in Cloud Storage, ATS evaluation history, job matches, and tailored cover letters. This action cannot be reversed.
-              </p>
+          {loadingResumes ? (
+            <p className="text-xs text-slate-500">Loading saved resumes...</p>
+          ) : savedResumes.length === 0 ? (
+            <p className="text-xs text-slate-500">No active resumes saved yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
+              {savedResumes.map((resume) => {
+                const isLocalOnly = resume.id.startsWith('local-') || !resume.storageKey;
+                return (
+                  <div
+                    key={resume.id}
+                    className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-slate-900 truncate">
+                          {resume.fileName}
+                        </span>
+                        <Badge variant="default" size="sm">
+                          {isLocalOnly ? 'Local Cache' : 'Private Storage'}
+                        </Badge>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Role: {resume.targetRole || 'General'} • Uploaded {formatDate(resume.createdAt)}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      isLoading={deletingResumeId === resume.id}
+                      disabled={deletingResumeId === resume.id}
+                      onClick={() => handleDeleteSavedResume(resume)}
+                      leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-600" />}
+                      className="self-start sm:self-center shrink-0 hover:border-rose-300 hover:text-rose-600"
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                );
+              })}
             </div>
-            <Button
-              type="button"
-              variant="danger"
-              size="md"
-              leftIcon={<Trash2 className="w-4 h-4" />}
-              onClick={() => {
-                setDeleteError(null);
-                setDeleteConfirmation('');
-                setDeletePassword('');
-                setIsDeleteModalOpen(true);
-              }}
-              className="shrink-0"
-            >
-              Delete Account & Resumes
-            </Button>
-          </div>
+          )}
         </CardContent>
       </Card>
+
+      {/* Delete Account & Resumes Block */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 sm:p-6 rounded-2xl bg-white border border-rose-200/80 shadow-sm">
+        <div className="space-y-1">
+          <h4 className="text-sm font-bold text-slate-900">Delete Account & Resumes</h4>
+          <p className="text-xs text-slate-500 max-w-xl">
+            Permanently purge your account, all uploaded resume documents, ATS evaluation history, job matches, and tailored cover letters. This action cannot be reversed.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="danger"
+          size="md"
+          leftIcon={<Trash2 className="w-4 h-4" />}
+          onClick={() => {
+            setDeleteError(null);
+            setDeleteConfirmation('');
+            setDeletePassword('');
+            setIsDeleteModalOpen(true);
+          }}
+          className="w-full sm:w-auto shrink-0"
+        >
+          Delete Account & Resumes
+        </Button>
+      </div>
 
       {/* Change Password Modal */}
       <Modal

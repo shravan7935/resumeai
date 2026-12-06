@@ -63,6 +63,10 @@ const DemoDashboardPage = lazyWithRetry(() => import('../pages/DemoDashboardPage
 const DemoAnalysisPage = lazyWithRetry(() => import('../pages/DemoAnalysisPage'));
 const DemoJobMatchPage = lazyWithRetry(() => import('../pages/DemoJobMatchPage'));
 const HelpPage = lazyWithRetry(() => import('../pages/HelpPage'));
+const ResumeGuidesPage = lazyWithRetry(() => import('../pages/ResumeGuidesPage'));
+const AtsCheckPage = lazyWithRetry(() => import('../pages/AtsCheckPage'));
+const AuthActionPage = lazyWithRetry(() => import('../pages/AuthActionPage'));
+const ForgotPasswordPage = lazyWithRetry(() => import('../pages/ForgotPasswordPage'));
 
 // Lazy-loaded authenticated application routes
 const DashboardPage = lazyWithRetry(() => import('../pages/DashboardPage'));
@@ -76,7 +80,6 @@ const RecommendationsPage = lazyWithRetry(() => import('../pages/Recommendations
 const ComparisonPage = lazyWithRetry(() => import('../pages/ComparisonPage'));
 const SkillGapPage = lazyWithRetry(() => import('../pages/SkillGapPage'));
 const JobTrackerPage = lazyWithRetry(() => import('../pages/JobTrackerPage'));
-const PlaceholderPage = lazyWithRetry(() => import('../pages/PlaceholderPage'));
 const NotFoundPage = lazyWithRetry(() => import('../pages/NotFoundPage'));
 
 const HelpRouteLayout: React.FC = () => {
@@ -84,16 +87,12 @@ const HelpRouteLayout: React.FC = () => {
   return isAuthenticated ? <AppLayout /> : <PublicLayout />;
 };
 
-const HelpPageWrapper: React.FC = () => {
+const PublicOrAppContainer: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated } = useAuth();
   if (isAuthenticated) {
-    return <HelpPage />;
+    return <>{children}</>;
   }
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-      <HelpPage />
-    </div>
-  );
+  return <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">{children}</div>;
 };
 
 export const AppRoutes: React.FC = () => {
@@ -105,6 +104,8 @@ export const AppRoutes: React.FC = () => {
           <Route path="/login" element={<AuthPage initialMode="signin" />} />
           <Route path="/signup" element={<AuthPage initialMode="signup" />} />
           <Route path="/auth" element={<AuthPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/auth/action" element={<AuthActionPage />} />
 
           {/* Public Routes with Top Navbar and Footer */}
           <Route element={<PublicLayout />}>
@@ -115,9 +116,32 @@ export const AppRoutes: React.FC = () => {
             <Route path="/demo/job-match" element={<DemoJobMatchPage />} />
           </Route>
 
-          {/* Publicly Readable Knowledge Hub (uses AppLayout when signed in, PublicLayout otherwise) */}
+          {/* Publicly Readable Guides, ATS Text Preview & Help (uses AppLayout when signed in, PublicLayout otherwise) */}
           <Route element={<HelpRouteLayout />}>
-            <Route path="/help" element={<HelpPageWrapper />} />
+            <Route
+              path="/help"
+              element={
+                <PublicOrAppContainer>
+                  <HelpPage />
+                </PublicOrAppContainer>
+              }
+            />
+            <Route
+              path="/guides"
+              element={
+                <PublicOrAppContainer>
+                  <ResumeGuidesPage />
+                </PublicOrAppContainer>
+              }
+            />
+            <Route
+              path="/ats-check"
+              element={
+                <PublicOrAppContainer>
+                  <AtsCheckPage />
+                </PublicOrAppContainer>
+              }
+            />
           </Route>
 
           {/* Authenticated Application Routes with AppLayout (Sidebar + Header) */}
@@ -142,7 +166,6 @@ export const AppRoutes: React.FC = () => {
             <Route path="/applications" element={<JobTrackerPage />} />
             <Route path="/tracker" element={<JobTrackerPage />} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/builder" element={<PlaceholderPage />} />
             <Route path="/recommendations" element={<RecommendationsPage />} />
           </Route>
 

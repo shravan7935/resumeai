@@ -21,6 +21,7 @@ import {
   UploadCloud,
   Mail,
   RotateCcw,
+  Lightbulb,
 } from 'lucide-react';
 import { PageHeader } from '../components/common/PageHeader';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/Card';
@@ -37,6 +38,7 @@ import { Resume, JobMatchResult, SavedCoverLetter } from '../types';
 import {
   getUserResumes,
   resolveResumeText,
+  deleteResume,
   ResumeAccessError,
 } from '../services/resumeService';
 import {
@@ -77,6 +79,8 @@ export const JobMatchPage: React.FC = () => {
   const [activeMatch, setActiveMatch] = useState<JobMatchResult | null>(null);
   const [matchToDelete, setMatchToDelete] = useState<JobMatchResult | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [resumeToDelete, setResumeToDelete] = useState<Resume | null>(null);
+  const [isDeletingResume, setIsDeletingResume] = useState<boolean>(false);
 
   // State: Search Filter for Saved Matches
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -370,6 +374,30 @@ export const JobMatchPage: React.FC = () => {
     }
   };
 
+  // Delete Saved Resume Record
+  const handleConfirmDeleteResume = async () => {
+    if (!resumeToDelete || !resumeToDelete.id) return;
+    setIsDeletingResume(true);
+    try {
+      await deleteResume(resumeToDelete.id);
+      const remaining = resumes.filter((r) => r.id !== resumeToDelete.id);
+      setResumes(remaining);
+      if (selectedResumeId === resumeToDelete.id) {
+        setSelectedResumeId(remaining.length > 0 ? remaining[0].id : '');
+      }
+      if (modalResumeId === resumeToDelete.id) {
+        setModalResumeId(remaining.length > 0 ? remaining[0].id : '');
+      }
+      toast.success('Resume removed', `${resumeToDelete.fileName} has been deleted from your saved resumes.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not remove resume.';
+      toast.error('Delete Failed', msg);
+    } finally {
+      setIsDeletingResume(false);
+      setResumeToDelete(null);
+    }
+  };
+
   // Filter saved job matches by search query
   const filteredSavedMatches = savedMatches.filter((match) => {
     if (!searchTerm.trim()) return true;
@@ -402,12 +430,7 @@ export const JobMatchPage: React.FC = () => {
       {/* Page Header */}
       <PageHeader
         title="Job Match Engine"
-        description="Compare your current resume skill matrix against active job postings to identify keyword alignment and gaps."
-        badge={
-          <Badge variant="purple" size="sm">
-            AI Scored
-          </Badge>
-        }
+        description="Compare your resume against any job description to see matching skills and gaps."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {activeMatch && (
@@ -569,9 +592,9 @@ export const JobMatchPage: React.FC = () => {
           </Card>
 
           {/* Tailored Cover Letter Callout Card */}
-          <div className="p-4 rounded-xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-white to-indigo-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="p-4 rounded-xl border border-slate-200/90 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-lg bg-indigo-600 text-white shrink-0 shadow-xs">
+              <div className="p-2.5 rounded-lg bg-sky-50 text-sky-600 border border-sky-200/70 shrink-0">
                 <Mail className="w-5 h-5" />
               </div>
               <div>
@@ -586,7 +609,7 @@ export const JobMatchPage: React.FC = () => {
             <Button
               variant="primary"
               size="sm"
-              leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+              leftIcon={<FileText className="w-3.5 h-3.5" />}
               onClick={() => {
                 setCoverLetterContext({
                   resumeId: activeMatch.resumeId,
@@ -899,8 +922,9 @@ export const JobMatchPage: React.FC = () => {
                       </p>
                       {rec.suggestedAction && (
                         <div className="pt-2 border-t border-slate-200/60">
-                          <p className="text-[11px] font-medium text-indigo-700">
-                            💡 Action: {rec.suggestedAction}
+                          <p className="text-[11px] font-medium text-indigo-700 flex items-start gap-1.5">
+                            <Lightbulb className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                            <span>Action: {rec.suggestedAction}</span>
                           </p>
                         </div>
                       )}
@@ -1010,40 +1034,54 @@ export const JobMatchPage: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     {resumes.map((resume) => {
                       const isSelected = resume.id === selectedResumeId;
+                      const isLocalOnly = resume.id.startsWith('local-') || !resume.storageKey;
                       return (
                         <div
                           key={resume.id}
                           onClick={() => handleResumeSelect(resume.id)}
-                          className={`cursor-pointer p-3 rounded-xl border transition-all ${
+                          className={`cursor-pointer p-3 rounded-lg border transition-colors ${
                             isSelected
-                              ? 'border-indigo-600 bg-indigo-50/40 ring-2 ring-indigo-600/20 shadow-sm'
+                              ? 'border-sky-600 bg-sky-50/40 ring-1 ring-sky-600/30'
                               : 'border-slate-200 bg-white hover:border-slate-300'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
                               <FileText
-                                className={`w-4 h-4 ${
-                                  isSelected ? 'text-indigo-600' : 'text-slate-400'
+                                className={`w-4 h-4 shrink-0 ${
+                                  isSelected ? 'text-sky-600' : 'text-slate-400'
                                 }`}
                               />
-                              <span className="text-xs font-bold text-slate-900 truncate max-w-[140px]">
+                              <span className="text-xs font-bold text-slate-900 truncate">
                                 {resume.fileName}
                               </span>
                             </div>
-                            {isSelected && (
-                              <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                            )}
-                          </div>
-                          <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                            <span>{resume.targetRole || 'General Resume'}</span>
-                            <span className="text-slate-400">
-                              {formatDate(
-                                typeof resume.createdAt === 'object' && 'toMillis' in resume.createdAt
-                                  ? (resume.createdAt as { toMillis: () => number }).toMillis()
-                                  : String(resume.createdAt)
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isSelected && (
+                                <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
                               )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setResumeToDelete(resume);
+                                }}
+                                className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                title="Remove this resume"
+                                aria-label={`Delete ${resume.fileName}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+                            <span className="truncate">{resume.targetRole || 'General Resume'}</span>
+                            <span className="text-slate-400 shrink-0">
+                              {formatDate(resume.createdAt)}
                             </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                            <span>{isLocalOnly ? 'Local Session' : 'Saved Upload'}</span>
                           </div>
                         </div>
                       );
@@ -1471,6 +1509,40 @@ export const JobMatchPage: React.FC = () => {
         <p className="text-xs text-slate-600">
           This will permanently delete the compatibility score and keyword breakdown for{' '}
           <strong>{matchToDelete?.targetRole || 'this position'}</strong>.
+        </p>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* DELETE RESUME CONFIRMATION MODAL */}
+      {/* ========================================================================= */}
+      <Modal
+        isOpen={!!resumeToDelete}
+        onClose={() => !isDeletingResume && setResumeToDelete(null)}
+        title="Remove Saved Resume?"
+        description="Remove this uploaded resume from your active library."
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setResumeToDelete(null)}
+              disabled={isDeletingResume}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleConfirmDeleteResume}
+              isLoading={isDeletingResume}
+              disabled={isDeletingResume}
+            >
+              {isDeletingResume ? 'Removing...' : 'Remove Resume'}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Are you sure you want to remove <strong>{resumeToDelete?.fileName}</strong>
+          {resumeToDelete?.targetRole ? ` (${resumeToDelete.targetRole})` : ''}? Past analysis reports will remain in your History.
         </p>
       </Modal>
 

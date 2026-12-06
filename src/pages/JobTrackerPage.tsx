@@ -1049,13 +1049,15 @@ export const JobTrackerPage: React.FC = () => {
                       <td className="py-3.5 px-4 text-xs">
                         <div className="flex flex-col gap-1">
                           {app.resumeFileName && (
-                            <span className="text-[11px] text-indigo-600 hover:underline truncate max-w-[130px]" title={app.resumeFileName}>
-                              📄 {app.resumeFileName}
+                            <span className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline truncate max-w-[140px]" title={app.resumeFileName}>
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{app.resumeFileName}</span>
                             </span>
                           )}
                           {app.coverLetterTitle && (
-                            <span className="text-[11px] text-purple-600 truncate max-w-[130px]">
-                              ✉️ Cover Letter
+                            <span className="inline-flex items-center gap-1 text-[11px] text-purple-600 truncate max-w-[140px]">
+                              <Mail className="w-3 h-3 shrink-0" />
+                              <span>Cover Letter</span>
                             </span>
                           )}
                           {!app.resumeFileName && !app.coverLetterTitle && (

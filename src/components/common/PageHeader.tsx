@@ -23,13 +23,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         className
       )}
     >
-      <div className="space-y-1">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            {title}
-          </h1>
-          {badge}
-        </div>
+      <div className="space-y-1.5 min-w-0">
+        {badge && <div className="flex items-center">{badge}</div>}
+        <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight leading-tight">
+          {title}
+        </h1>
         {description && (
           <p className="text-sm text-slate-500 max-w-3xl leading-relaxed">
             {description}

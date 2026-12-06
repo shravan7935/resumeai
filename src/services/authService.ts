@@ -121,11 +121,75 @@ export async function signInWithGoogle(): Promise<{
   return { user, profile };
 }
 
+export function buildPasswordResetActionSettings(options?: {
+  configuredAppUrl?: string;
+  browserOrigin?: string;
+}): { url: string; handleCodeInApp: false } | undefined {
+  const rawConfigured = (
+    options?.configuredAppUrl ??
+    (typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_APP_URL as string | undefined) : '') ??
+    ''
+  ).trim();
+
+  let baseOrigin = '';
+  if (rawConfigured && rawConfigured !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(rawConfigured);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        baseOrigin = parsed.origin;
+      }
+    } catch {
+      // Ignore malformed configured URL and fall back to browserOrigin
+    }
+  }
+
+  if (!baseOrigin) {
+    const rawOrigin =
+      options?.browserOrigin ??
+      (typeof window !== 'undefined' ? window.location?.origin || '' : '');
+    if (rawOrigin) {
+      try {
+        const parsed = new URL(rawOrigin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          baseOrigin = parsed.origin;
+        }
+      } catch {
+        // Ignore invalid origin
+      }
+    }
+  }
+
+  if (!baseOrigin) {
+    return undefined;
+  }
+
+  // Keep handleCodeInApp: false so Firebase's hosted reset flow redirects back cleanly to /login
+  // once completed without conflicting with /auth/action custom handlers.
+  return {
+    url: `${baseOrigin}/login`,
+    handleCodeInApp: false,
+  };
+}
+
 /**
- * Sends a real password reset email via Firebase Authentication.
+ * Sends a password reset email via Firebase Authentication, attaching a clean
+ * environment-aware return URL back to `/login`.
  */
 export async function resetPassword(email: string): Promise<void> {
-  await sendPasswordResetEmail(auth, email.trim());
+  const trimmedEmail = email.trim();
+  const actionSettings = buildPasswordResetActionSettings();
+  if (actionSettings) {
+    try {
+      await sendPasswordResetEmail(auth, trimmedEmail, actionSettings);
+      return;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'auth/unauthorized-continue-uri' && code !== 'auth/invalid-continue-uri') {
+        throw err;
+      }
+    }
+  }
+  await sendPasswordResetEmail(auth, trimmedEmail);
 }
 
 /**

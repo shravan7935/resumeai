@@ -15,6 +15,7 @@ import {
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
+import { stripUndefinedDeep } from '../lib/firebase/sanitize';
 import {
   JobApplication,
   JobApplicationCreateInput,
@@ -272,11 +273,11 @@ export async function createJobApplication(
   if (currentUser) {
     try {
       const docRef = doc(db, 'jobApplications', newId);
-      const firestorePayload: Record<string, unknown> = {
+      const firestorePayload = stripUndefinedDeep<Record<string, unknown>>({
         ...newApplication,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
+      });
       await setDoc(docRef, firestorePayload);
       saveLocalJobApplication(userId, newApplication);
       return newApplication;
@@ -367,10 +368,10 @@ export async function updateJobApplication(
   if (currentUser) {
     try {
       const docRef = doc(db, 'jobApplications', id);
-      const firestorePayload: Record<string, unknown> = {
+      const firestorePayload = stripUndefinedDeep<Record<string, unknown>>({
         ...sanitizedUpdates,
         updatedAt: serverTimestamp(),
-      };
+      });
       // Never overwrite immutable fields
       delete firestorePayload.id;
       delete firestorePayload.userId;

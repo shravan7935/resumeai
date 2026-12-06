@@ -438,16 +438,16 @@ export const ResultsPage: React.FC = () => {
       {/* Top Hero Score Banner */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         {/* Main Overall Grade */}
-        <Card className="p-6 bg-gradient-to-br from-indigo-900 via-indigo-950 to-slate-900 text-white md:col-span-1 flex flex-col justify-between">
+        <Card className="p-6 bg-slate-50/70 border-slate-200/90 md:col-span-1 flex flex-col justify-between">
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Overall Resume Health
             </span>
             <div className="flex items-baseline gap-2 mt-3">
-              <span className="text-5xl font-black">{overallScore}</span>
-              <span className="text-xl text-indigo-300 font-bold">/100</span>
+              <span className="text-5xl font-black text-slate-900">{overallScore}</span>
+              <span className="text-xl text-slate-400 font-bold">/100</span>
             </div>
-            <p className="text-xs text-indigo-200 mt-2">
+            <p className="text-xs text-slate-600 mt-2">
               {overallScore >= 85
                 ? 'Top 10% percentile for target role.'
                 : overallScore >= 70
@@ -456,7 +456,7 @@ export const ResultsPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="pt-4 border-t border-indigo-800/80 mt-4">
+          <div className="pt-4 border-t border-slate-200/80 mt-4">
             <Badge variant="purple" size="sm">
               Grade {overallScore >= 85 ? 'A' : overallScore >= 70 ? 'B+' : 'C'} - {jobReadiness.level}
             </Badge>
@@ -597,8 +597,8 @@ export const ResultsPage: React.FC = () => {
             <ul className="space-y-3">
               {strengths.map((str, idx) => (
                 <li key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
-                  <div className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 mt-0.5 font-bold text-xs">
-                    ✓
+                  <div className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 mt-0.5">
+                    <Check className="w-3 h-3" />
                   </div>
                   <div className="space-y-0.5">
                     <p className="font-semibold text-slate-900">{typeof str === 'string' ? str : str.title}</p>

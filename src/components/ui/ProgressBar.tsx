@@ -31,11 +31,11 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   };
 
   const variantClasses = {
-    primary: 'bg-indigo-600',
+    primary: 'bg-sky-600',
     success: 'bg-emerald-500',
     warning: 'bg-amber-500',
     danger: 'bg-rose-500',
-    gradient: 'bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-500',
+    gradient: 'bg-emerald-500',
   };
 
   return (

@@ -1,17 +1,32 @@
 import React, { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { Menu, X } from 'lucide-react';
+import { Menu, X, Sun, Moon } from 'lucide-react';
 import { Logo } from '../components/common/Logo';
 import { Footer } from '../components/common/Footer';
 import { Button } from '../components/ui/Button';
 import { PUBLIC_NAV_LINKS } from '../data/navigation';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 
 export const PublicLayout: React.FC = () => {
   const location = useLocation();
   const { isAuthenticated, loading, signOut } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const isAuthPage = location.pathname === '/auth' || location.pathname === '/login' || location.pathname === '/signup';
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const handlePublicSignOut = async () => {
+    setIsSigningOut(true);
+    try {
+      await Promise.all([
+        signOut(),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ]);
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
 
   const resolveLinkHref = (href: string, authenticatedHref?: string) => {
     return isAuthenticated && authenticatedHref ? authenticatedHref : href;
@@ -59,6 +74,19 @@ export const PublicLayout: React.FC = () => {
 
           {/* Action buttons & Mobile Hamburger */}
           <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-lg border border-slate-200/80 text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
             {loading && !isAuthenticated ? (
               <div
                 className="h-8 w-28 rounded-xl bg-slate-200/70 animate-pulse"
@@ -68,10 +96,11 @@ export const PublicLayout: React.FC = () => {
               <>
                 <button
                   type="button"
-                  onClick={() => void signOut()}
-                  className="hidden sm:inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs px-3 py-1.5"
+                  onClick={() => void handlePublicSignOut()}
+                  disabled={isSigningOut}
+                  className="hidden sm:inline-flex items-center justify-center font-medium rounded-lg transition-colors duration-150 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs px-3 py-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  Sign Out
+                  {isSigningOut ? 'Signing out...' : 'Sign Out'}
                 </button>
                 <Link to="/dashboard" className="inline-block">
                   <Button variant="primary" size="sm">
@@ -139,12 +168,13 @@ export const PublicLayout: React.FC = () => {
                     variant="outline"
                     size="sm"
                     className="w-full justify-center"
+                    disabled={isSigningOut}
                     onClick={() => {
                       setIsMobileMenuOpen(false);
-                      void signOut();
+                      void handlePublicSignOut();
                     }}
                   >
-                    Sign Out
+                    {isSigningOut ? 'Signing out...' : 'Sign Out'}
                   </Button>
                 </>
               ) : (
@@ -165,6 +195,20 @@ export const PublicLayout: React.FC = () => {
           </div>
         )}
       </header>
+
+      {/* Smooth Animated Sign Out Overlay */}
+      {isSigningOut && (
+        <div
+          className="fixed inset-0 z-50 bg-white/80 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center transition-opacity duration-200"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 flex items-center gap-3 shadow-lg">
+            <div className="w-4 h-4 border-2 border-slate-300 border-t-slate-900 dark:border-neutral-700 dark:border-t-white rounded-full animate-spin" />
+            <span className="text-sm font-semibold text-slate-900">Signing out...</span>
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="flex-1">

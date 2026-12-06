@@ -875,11 +875,9 @@ export async function deleteResume(
       }
 
       const delBody = delRes.ok ? ((await delRes.json()) as { softDeleted?: boolean }) : { softDeleted: false };
-      if (!delBody.softDeleted) {
-        deleteLocalResume(currentUser.uid, resumeId);
-        clearResumesCache(currentUser.uid);
-        clearResumeTextCache(resumeId);
-      }
+      deleteLocalResume(currentUser.uid, resumeId);
+      clearResumesCache(currentUser.uid);
+      clearResumeTextCache(resumeId);
       return { softDeleted: Boolean(delBody.softDeleted) };
     }
 
@@ -893,6 +891,9 @@ export async function deleteResume(
         deletedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      deleteLocalResume(currentUser.uid, resumeId);
+      clearResumesCache(currentUser.uid);
+      clearResumeTextCache(resumeId);
       return { softDeleted: true };
     }
 

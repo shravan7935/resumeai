@@ -1,10 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import {
   FileText,
-  Sparkles,
   ShieldCheck,
   CheckCircle2,
-  AlertTriangle,
+  AlertCircle,
   Mail,
   Phone,
   Linkedin,
@@ -58,23 +57,23 @@ export const AtsParsingTester: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Educational Banner & Privacy Assurance */}
-      <div className="bg-indigo-50/70 border border-indigo-200/70 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Privacy Banner */}
+      <Card className="bg-white border-slate-200/90 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="p-2 bg-indigo-600 text-white rounded-xl shrink-0 mt-0.5 shadow-2xs">
-            <ShieldCheck className="w-5 h-5" />
+          <div className="p-2 bg-emerald-50 text-emerald-600 border border-emerald-200/70 rounded-lg shrink-0 mt-0.5">
+            <ShieldCheck className="w-4 h-4" />
           </div>
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h4 className="text-sm font-bold text-slate-900">
-                100% Client-Side Educational Sandbox
+              <h4 className="text-sm font-semibold text-slate-900">
+                Runs Locally in Your Browser
               </h4>
-              <Badge variant="success" size="sm" className="font-semibold">
-                Private & Secure
+              <Badge variant="success" size="sm">
+                Private
               </Badge>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-              See how your resume looks after basic text extraction. All processing occurs locally in your browser: text is never sent to Gemini, never written to a database, and never logged.
+              Preview how plain-text hiring software reads your contact details, section headings, and text flow—nothing is saved or sent to any server.
             </p>
           </div>
         </div>
@@ -86,7 +85,7 @@ export const AtsParsingTester: React.FC = () => {
             variant="outline"
             size="sm"
             onClick={handleLoadSample}
-            leftIcon={<Sparkles className="w-3.5 h-3.5 text-indigo-600" />}
+            leftIcon={<FileText className="w-3.5 h-3.5 text-slate-600" />}
           >
             Try an Example
           </Button>
@@ -102,7 +101,7 @@ export const AtsParsingTester: React.FC = () => {
             </Button>
           )}
         </div>
-      </div>
+      </Card>
 
       {/* Input Section */}
       <Card className="border-slate-200/80 shadow-xs">
@@ -164,9 +163,9 @@ export const AtsParsingTester: React.FC = () => {
             variant="outline"
             size="sm"
             onClick={handleLoadSample}
-            leftIcon={<Sparkles className="w-3.5 h-3.5 text-indigo-600" />}
+            leftIcon={<FileText className="w-3.5 h-3.5 text-slate-600" />}
           >
-            Load Sample Fictional Resume
+            Load Sample Resume
           </Button>
         </Card>
       ) : (
@@ -186,8 +185,8 @@ export const AtsParsingTester: React.FC = () => {
                       Detected Contact Information
                     </h4>
                   </div>
-                  <Badge variant="primary" size="sm">
-                    Deterministic Heuristics
+                  <Badge variant="default" size="sm">
+                    Auto-Detected
                   </Badge>
                 </div>
 
@@ -347,9 +346,9 @@ export const AtsParsingTester: React.FC = () => {
           {parseResult.warnings.length > 0 ? (
             <Card className="border-amber-200/90 bg-amber-50/40 p-5 sm:p-6 space-y-3">
               <div className="flex items-center gap-2 text-amber-900">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                 <h4 className="text-sm font-bold">
-                  Parsing Observations & Advisory Warnings ({parseResult.warnings.length})
+                  Formatting Notes &amp; Suggestions ({parseResult.warnings.length})
                 </h4>
               </div>
               <p className="text-xs text-amber-800 leading-relaxed">

@@ -336,14 +336,14 @@ export const DemoDashboardPage: React.FC = () => {
 
       {/* Bottom Row: Feature Preview Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-900 text-white flex flex-col justify-between shadow-xs border border-indigo-900/60">
+        <Card className="p-3.5 bg-slate-50/70 border-slate-200/90 flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-300 uppercase tracking-wider">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-600 uppercase tracking-wider">
+              <Sparkles className="w-3.5 h-3.5 text-sky-600" />
               <span>Job Match Check</span>
             </div>
-            <h4 className="text-xs font-bold text-white mt-1">Have a job posting in mind?</h4>
-            <p className="text-[11px] text-indigo-200/80 mt-1 line-clamp-2 leading-relaxed">
+            <h4 className="text-xs font-bold text-slate-900 mt-1">Have a job posting in mind?</h4>
+            <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
               Preview how ResumeAI compares a resume against job descriptions to surface missing keywords.
             </p>
           </div>
@@ -352,18 +352,18 @@ export const DemoDashboardPage: React.FC = () => {
               <Button
                 size="sm"
                 variant="primary"
-                className="w-full bg-indigo-500 hover:bg-indigo-600 text-white text-xs py-1.5 h-auto"
+                className="w-full text-xs py-1.5 h-auto"
               >
                 Preview Job Match
               </Button>
             </Link>
           </div>
-        </div>
+        </Card>
 
-        <Card className="p-3.5 bg-indigo-50/50 border-indigo-100 flex flex-col justify-between">
+        <Card className="p-3.5 bg-white border-slate-200/90 flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-900">
-              <Award className="w-3.5 h-3.5 text-indigo-600" />
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-900">
+              <Award className="w-3.5 h-3.5 text-emerald-600" />
               <span>Resume Analysis</span>
             </div>
             <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
@@ -373,17 +373,17 @@ export const DemoDashboardPage: React.FC = () => {
           <div className="pt-2.5">
             <Link
               to="/demo/analysis"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 hover:underline"
             >
               View Sample Analysis <ChevronRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </Card>
 
-        <Card className="p-3.5 bg-gradient-to-br from-indigo-50/60 to-purple-50/40 border-indigo-100 flex flex-col justify-between">
+        <Card className="p-3.5 bg-white border-slate-200/90 flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-900">
-              <Compass className="w-3.5 h-3.5 text-indigo-600" />
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-900">
+              <Compass className="w-3.5 h-3.5 text-amber-600" />
               <span>Skill Gap Roadmap</span>
             </div>
             <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
@@ -394,29 +394,29 @@ export const DemoDashboardPage: React.FC = () => {
             <Link
               to={isAuthenticated ? '/skill-gap' : '/login'}
               state={isAuthenticated ? undefined : { from: { pathname: '/skill-gap' } }}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 hover:underline"
             >
               {isAuthenticated ? 'Open Skill Gap Analysis' : 'Sign In for Skill Gap'} <ChevronRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </Card>
 
-        <Card className="p-3.5 bg-gradient-to-br from-slate-50 to-indigo-50/30 border-slate-200 flex flex-col justify-between">
+        <Card className="p-3.5 bg-white border-slate-200/90 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-900">
-              <ClipboardList className="w-3.5 h-3.5 text-indigo-600" />
-              <span>ATS Knowledge Hub</span>
+              <ClipboardList className="w-3.5 h-3.5 text-violet-600" />
+              <span>ATS Text Preview</span>
             </div>
             <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
-              Test your resume text in our browser-side ATS parsing sandbox and explore formatting guidelines.
+              See how hiring software reads your resume text and explore formatting guidelines.
             </p>
           </div>
           <div className="pt-2.5">
             <Link
-              to="/help"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+              to="/ats-check"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 hover:underline"
             >
-              Open Knowledge Hub <ChevronRight className="w-3.5 h-3.5" />
+              Open ATS Text Preview <ChevronRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </Card>

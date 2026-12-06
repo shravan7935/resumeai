@@ -272,7 +272,7 @@ export const ComparisonPage: React.FC = () => {
       </div>
 
       {/* Version Selector Bar */}
-      <Card className="p-4 sm:p-5 bg-gradient-to-r from-slate-50 via-white to-indigo-50/20 border-slate-200/90">
+      <Card className="p-4 sm:p-5 bg-white border-slate-200/90">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
           {/* Baseline (Before) Selector */}
           <div className="lg:col-span-5 space-y-1.5">

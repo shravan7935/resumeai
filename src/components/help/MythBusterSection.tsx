@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Lightbulb, XCircle } from 'lucide-react';
+import { Info, CheckCircle2, Lightbulb, XCircle } from 'lucide-react';
 import { AtsMyth } from '../../data/helpContent';
 import { Card } from '../ui/Card';
 import { Badge } from '../ui/Badge';
@@ -26,19 +26,19 @@ export const MythBusterSection: React.FC<MythBusterSectionProps> = ({
   return (
     <div className="space-y-6">
       {/* Intro Note */}
-      <div className="bg-amber-50/60 border border-amber-200/80 rounded-2xl p-4 sm:p-5 flex items-start gap-3.5">
-        <div className="p-2 bg-amber-100 rounded-xl text-amber-700 shrink-0 mt-0.5">
-          <AlertTriangle className="w-5 h-5" />
+      <Card className="p-4 sm:p-5 bg-slate-50/70 border-slate-200/90 flex items-start gap-3.5">
+        <div className="p-2 bg-sky-50 border border-sky-200/70 rounded-lg text-sky-600 shrink-0 mt-0.5">
+          <Info className="w-4 h-4" />
         </div>
         <div className="space-y-1">
-          <h4 className="text-sm font-bold text-amber-900">
-            Separating Online Folklore from Modern Engineering Realities
+          <h4 className="text-sm font-semibold text-slate-900">
+            Common Resume Myths vs. Facts
           </h4>
-          <p className="text-xs sm:text-sm text-amber-800 leading-relaxed">
-            Internet job boards and social platforms are filled with rumors regarding secret algorithmic tricks, white-text hacks, and mythical robot gatekeepers. Here is what real ATS software architectures actually do.
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            Job boards are full of rumors about &ldquo;robot rejections&rdquo; and hidden keyword tricks. Here is how hiring software actually works in practice.
           </p>
         </div>
-      </div>
+      </Card>
 
       {/* Myth vs Reality Cards Grid */}
       {filteredMyths.length === 0 ? (
@@ -73,9 +73,9 @@ export const MythBusterSection: React.FC<MythBusterSectionProps> = ({
                 {/* Reality Block */}
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
-                    <Badge variant="success" size="sm" className="font-bold">
+                    <Badge variant="success" size="sm">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Engineering Reality
+                      Fact
                     </Badge>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">

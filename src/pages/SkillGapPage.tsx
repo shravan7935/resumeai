@@ -25,6 +25,8 @@ import {
   AlertCircle,
   HelpCircle,
   Briefcase,
+  Zap,
+  X,
 } from 'lucide-react';
 import { PageHeader } from '../components/common/PageHeader';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/Card';
@@ -120,7 +122,11 @@ export const SkillGapPage: React.FC = () => {
     loadResumes();
   }, [currentUser]);
 
-  // Load Saved Roadmaps when switching to library tab
+  // Load Saved Roadmaps on mount / user change and when switching to library tab
+  useEffect(() => {
+    fetchSavedRoadmaps();
+  }, [currentUser]);
+
   useEffect(() => {
     if (activeTab === 'saved') {
       fetchSavedRoadmaps();
@@ -231,9 +237,12 @@ export const SkillGapPage: React.FC = () => {
 
       setSavedRoadmapId(saved.id || null);
       setIsSaved(true);
+      setSavedRoadmaps((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
       toast.success('Learning roadmap saved to your library!');
     } catch (err) {
-      toast.error('Failed to save roadmap to library.');
+      const msg =
+        err instanceof Error ? err.message : 'Failed to save roadmap to library.';
+      toast.error(msg);
     } finally {
       setIsSavingRoadmap(false);
     }
@@ -601,7 +610,7 @@ export const SkillGapPage: React.FC = () => {
               {/* 1. Skill Readiness Metric & Breakdown */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                 {/* Readiness Score Card */}
-                <Card className="p-6 flex flex-col justify-between border-slate-200/90 shadow-2xs bg-gradient-to-br from-white to-indigo-50/20">
+                <Card className="p-6 flex flex-col justify-between border-slate-200/90 bg-white">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -1138,17 +1147,20 @@ export const SkillGapPage: React.FC = () => {
                       </div>
 
                       {/* Distribution Mini Pills */}
-                      <div className="flex items-center gap-2 text-[11px] text-slate-600">
-                        <span className="text-emerald-700 font-medium">
-                          ✓ {roadmap.readiness.matchedSkillsCount} Matched
+                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600">
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <Check className="w-3 h-3 shrink-0" />
+                          {roadmap.readiness.matchedSkillsCount} Matched
                         </span>
-                        <span>•</span>
-                        <span className="text-amber-700 font-medium">
-                          ⚡ {roadmap.readiness.partialSkillsCount} Partial
+                        <span className="text-slate-300">•</span>
+                        <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                          <Zap className="w-3 h-3 shrink-0" />
+                          {roadmap.readiness.partialSkillsCount} Partial
                         </span>
-                        <span>•</span>
-                        <span className="text-rose-700 font-medium">
-                          ✗ {roadmap.readiness.missingSkillsCount} Gaps
+                        <span className="text-slate-300">•</span>
+                        <span className="inline-flex items-center gap-1 text-rose-700 font-medium">
+                          <X className="w-3 h-3 shrink-0" />
+                          {roadmap.readiness.missingSkillsCount} Gaps
                         </span>
                       </div>
 
@@ -1164,8 +1176,8 @@ export const SkillGapPage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center text-[11px] text-slate-400 gap-1 pt-1">
-                        <Calendar className="w-3 h-3" />
-                        <span>Saved {formatDate(roadmap.createdAt ? String(roadmap.createdAt) : '')}</span>
+                        <Calendar className="w-3 h-3 shrink-0" />
+                        <span>Saved {formatDate(roadmap.createdAt)}</span>
                       </div>
                     </div>
 

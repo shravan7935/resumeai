@@ -11,7 +11,7 @@ import {
   FileCheck,
   Check,
   X,
-  Sparkles,
+  Award,
   Info,
 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '../ui/Card';
@@ -61,8 +61,8 @@ export const FormattingGuidelines: React.FC<FormattingGuidelinesProps> = ({
             className={cn(
               'px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all duration-150 select-none',
               activeCategory === tab.id
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/80'
+                ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/90'
             )}
           >
             {tab.label}
@@ -70,25 +70,25 @@ export const FormattingGuidelines: React.FC<FormattingGuidelinesProps> = ({
         ))}
       </div>
 
-      {/* Featured Highlight: ResumeAI XYZ Formula */}
+      {/* Featured Highlight: Impact Bullet Formula */}
       {(activeCategory === 'all' || activeCategory === 'content') && (
-        <Card className="bg-linear-to-br from-indigo-50/70 via-white to-purple-50/50 border-indigo-200/80 shadow-xs p-6 sm:p-7 space-y-4">
+        <Card className="bg-white border-slate-200/90 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2.5 rounded-xl bg-indigo-600 text-white shadow-xs">
-                <Sparkles className="w-5 h-5" />
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200/70">
+                <Award className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                  The ResumeAI XYZ Achievement Formula
+                <h3 className="text-base font-bold text-slate-900">
+                  How to Write Strong Resume Bullet Points
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Engineered to maximize readability for both automated parsers and human recruiters
+                  A simple formula that makes your achievements easy for hiring managers to scan
                 </p>
               </div>
             </div>
-            <Badge variant="primary" size="md" className="self-start sm:self-auto font-bold">
-              Golden Standard
+            <Badge variant="success" size="sm" className="self-start sm:self-auto">
+              Recommended Format
             </Badge>
           </div>
 

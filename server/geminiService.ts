@@ -8,10 +8,10 @@ import { GoogleGenAI, Type } from '@google/genai';
 
 /**
  * Dynamically resolves the configured Gemini model identifier from the GEMINI_MODEL
- * environment variable, defaulting to 'gemini-3.8-flash'.
+ * environment variable, defaulting to 'gemini-3.6-flash'.
  */
 export function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.6-flash';
 }
 
 export function getGeminiFallbackModels(): string[] {
@@ -25,7 +25,17 @@ export function getGeminiFallbackModels(): string[] {
           .filter(Boolean)
       : process.env.NODE_ENV === 'test'
         ? []
-        : ['gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview'];
+        : [
+            'gemini-3.5-flash-lite',
+            'gemini-flash-lite-latest',
+            'gemini-3.5-flash',
+            'gemini-3.1-flash-lite-preview',
+            'gemini-3-flash-preview',
+            'gemini-3.1-flash-lite',
+            'gemini-4-neon',
+            'gemini-4-hydrogen',
+            'gemini-4-carbon',
+          ];
 
   const seen = new Set<string>([primary]);
   const result: string[] = [];
@@ -104,14 +114,16 @@ export function buildGeminiAnalysisConfig(params: {
   const supportsZeroThinking =
     lower.includes('gemini-2.5') ||
     lower.includes('gemini-3') ||
+    lower.includes('gemini-4') ||
     lower.includes('flash');
 
-  // Finite-state responseSchema decoding causes 20-45s latency spikes on gemini-3-flash / 3.5-flash,
-  // whereas gemini-3.1-flash-lite* handles full responseSchema in ~4.7-6s.
+  // Finite-state responseSchema decoding causes latency spikes on full flash / gemini-4 models,
+  // whereas flash-lite models handle full responseSchema cleanly.
   const avoidHeavySchemaDecoding =
     (lower.includes('gemini-3-flash') ||
       lower.includes('gemini-3.5-flash') ||
       lower.includes('gemini-3.6-flash') ||
+      lower.includes('gemini-4') ||
       lower.includes('flash-latest')) &&
     !lower.includes('lite');
 
@@ -534,11 +546,19 @@ export async function callGeminiWithRetry<T>(
         errLower.includes('aborted') ||
         errLower.includes('timed out');
 
-      // Do not retry permanent errors, and fail over immediately on model timeout when backup models exist
+      const isCapacityOrRateError =
+        errMessage.includes('503') ||
+        errMessage.includes('429') ||
+        errLower.includes('unavailable') ||
+        errLower.includes('resource_exhausted') ||
+        errLower.includes('high demand') ||
+        errLower.includes('quota');
+
+      // Do not retry permanent errors, and fail over immediately on model timeout or capacity/quota when backup models exist
       if (
         isAuthError ||
         isClientError ||
-        (retryOptions?.failFastOnTimeout && isTimeoutError) ||
+        (retryOptions?.failFastOnTimeout && (isTimeoutError || isCapacityOrRateError)) ||
         attempt > maxRetries
       ) {
         throw err;

@@ -78,17 +78,17 @@ export const FaqSection: React.FC<FaqSectionProps> = ({
                 type="button"
                 onClick={() => onCategoryChange?.(cat.id)}
                 className={cn(
-                  'px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all duration-150 select-none flex items-center gap-1.5',
+                  'px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors duration-150 select-none flex items-center gap-1.5',
                   isSelected
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/80'
+                    ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/90'
                 )}
               >
                 <span>{cat.name}</span>
                 <span
                   className={cn(
-                    'text-[10px] px-1.5 py-0.2 rounded-full font-bold',
-                    isSelected ? 'bg-indigo-700/80 text-white' : 'bg-slate-100 text-slate-500'
+                    'text-[10px] px-1.5 py-0.5 rounded-md font-semibold leading-none',
+                    isSelected ? 'bg-white/20 text-white dark:bg-black/15 dark:text-neutral-900' : 'bg-slate-100 text-slate-500'
                   )}
                 >
                   {count}
@@ -166,26 +166,16 @@ export const FaqSection: React.FC<FaqSectionProps> = ({
                   onClick={() => toggleItem(item.id)}
                   className="w-full p-4 sm:p-5 text-left flex items-start justify-between gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 rounded-2xl"
                 >
-                  <div className="space-y-1.5 flex-1 pr-2">
-                    <span className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                  <div className="flex-1 pr-2 min-w-0">
+                    <span className="text-sm sm:text-base font-semibold text-slate-900 leading-snug">
                       {item.question}
                     </span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {item.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="inline-flex items-center text-[11px] font-medium text-slate-500 bg-slate-100/80 px-2 py-0.5 rounded-md"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
                   </div>
                   <div
                     className={cn(
                       'p-1.5 rounded-lg shrink-0 transition-transform duration-200',
                       isOpen
-                        ? 'bg-indigo-50 text-indigo-600 rotate-180'
+                        ? 'bg-emerald-50 text-emerald-700 rotate-180'
                         : 'bg-slate-100 text-slate-500'
                     )}
                   >

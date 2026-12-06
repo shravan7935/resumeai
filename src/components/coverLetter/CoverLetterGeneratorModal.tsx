@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Sparkles,
   FileText,
+  Edit3,
+  Eye,
   Copy,
   Check,
   Download,
@@ -104,6 +105,7 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
 
   // Generation & Result state
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [generationStage, setGenerationStage] = useState<string>('Preparing...');
   const [generatedLetter, setGeneratedLetter] = useState<CoverLetterResult | null>(null);
   const [editedLetterBody, setEditedLetterBody] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -114,6 +116,7 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isSaved, setIsSaved] = useState<boolean>(false);
   const [savedLetterId, setSavedLetterId] = useState<string | null>(null);
+  const [isEditingLetter, setIsEditingLetter] = useState<boolean>(false);
 
   // Sync initial props when modal opens or initial values change
   useEffect(() => {
@@ -132,6 +135,7 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
   useEffect(() => {
     if (generatedLetter) {
       setEditedLetterBody(generatedLetter.letterBody);
+      setIsEditingLetter(false);
       setIsSaved(false);
       setSavedLetterId(null);
     }
@@ -157,8 +161,10 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
     }
 
     setIsGenerating(true);
+    setGenerationStage('Reading resume text...');
     try {
       const resumeText = await getResumeContent(activeResume);
+      setGenerationStage('Writing tailored cover letter...');
 
       const candidateName =
         currentUser?.displayName ||
@@ -325,8 +331,8 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
       maxWidth="3xl"
       title={
         <div className="flex items-center gap-2 text-slate-900">
-          <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
-            <Sparkles className="w-5 h-5" />
+          <div className="p-2 rounded-lg bg-sky-50 text-sky-600">
+            <FileText className="w-5 h-5" />
           </div>
           <div>
             <h3 className="text-base font-bold text-slate-900">Tailored Cover Letter Generator</h3>
@@ -507,7 +513,7 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
                 isGenerating ? (
                   <RefreshCw className="w-4 h-4 animate-spin" />
                 ) : (
-                  <Sparkles className="w-4 h-4" />
+                  <FileText className="w-4 h-4" />
                 )
               }
               disabled={isGenerating || !selectedResumeId || !jobDescription.trim()}
@@ -527,9 +533,9 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
         {/* ========================================================================= */}
         {isGenerating && (
           <div className="py-12 text-center space-y-3 bg-white border border-slate-200/80 rounded-xl">
-            <LoadingIndicator size="md" text="Analyzing job requirements & synthesizing resume achievements..." />
+            <LoadingIndicator size="md" text={generationStage} />
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              ResumeAI is aligning your genuine career background to craft an executive single-page letter with zero robotic clichés.
+              Matching your experience and skills to this job description.
             </p>
           </div>
         )}
@@ -575,17 +581,41 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
               </div>
             )}
 
-            {/* Editable Letter Canvas */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
+            {/* Formatted Letter Preview & Inline Editor */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Review & Edit Letter
+                  {isEditingLetter ? 'Edit Cover Letter' : 'Formatted Cover Letter'}
                 </label>
-                <span className="text-[11px] text-slate-500">
-                  You can edit text directly in the box below before copying or downloading.
-                </span>
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLetter(false)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      !isEditingLetter
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLetter(true)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      isEditingLetter
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Edit
+                  </button>
+                </div>
               </div>
-              <div className="relative">
+
+              {isEditingLetter ? (
                 <Textarea
                   value={editedLetterBody}
                   onChange={(e) => {
@@ -593,14 +623,43 @@ export const CoverLetterGeneratorModal: React.FC<CoverLetterGeneratorModalProps>
                     if (isSaved) setIsSaved(false);
                   }}
                   rows={14}
-                  className="font-sans text-xs leading-relaxed text-slate-800 p-4 border-slate-300 focus:border-indigo-500 shadow-inner bg-white"
+                  className="font-sans text-sm leading-relaxed text-slate-800 p-4 border-slate-300 focus:border-indigo-500 bg-white"
                 />
-              </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-4 max-h-[420px] overflow-y-auto">
+                  {(companyName || targetRole) && (
+                    <div className="pb-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-800">
+                        {targetRole || generatedLetter.role || 'Cover Letter'}
+                        {companyName ? ` — ${companyName}` : ''}
+                      </span>
+                      <span>
+                        {new Date().toLocaleDateString('en-US', {
+                          month: 'long',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    </div>
+                  )}
+                  <div className="space-y-3.5 text-sm leading-7 text-slate-800 font-serif">
+                    {editedLetterBody
+                      .split(/\n{2,}/)
+                      .map((para) => para.trim())
+                      .filter(Boolean)
+                      .map((para, idx) => (
+                        <p key={idx} className="whitespace-pre-line">
+                          {para}
+                        </p>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Action Buttons Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"

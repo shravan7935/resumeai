@@ -4,15 +4,17 @@ import {
   Menu,
   Bell,
   Search,
-  PlusCircle,
   HelpCircle,
   LogOut,
   User,
   Settings,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Avatar } from '../ui/Avatar';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useToast } from '../../hooks/useToast';
 import { getUserAnalyses } from '../../services/analysisService';
 import { Analysis } from '../../types';
@@ -26,8 +28,10 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
   const location = useLocation();
   const { toast } = useToast();
   const { currentUser, userProfile, getUserInitials, signOut } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [latestAnalysis, setLatestAnalysis] = useState<Analysis | null>(null);
   const [hasUnread, setHasUnread] = useState(false);
 
@@ -137,11 +141,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
 
   const handleSignOut = async () => {
     setShowUserMenu(false);
+    setIsSigningOut(true);
     try {
-      await signOut();
+      await Promise.all([
+        signOut(),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ]);
       toast.info('Signed out successfully');
       navigate('/login');
     } catch (err) {
+      setIsSigningOut(false);
       toast.error('Sign Out Failed', 'Could not sign out. Please try again.');
     }
   };
@@ -158,8 +167,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
     if (path.startsWith('/skill-gap')) return 'Skill Gap & Roadmap';
     if (path.startsWith('/applications') || path.startsWith('/tracker')) return 'Application Tracker';
     if (path.startsWith('/settings')) return 'Settings & Profile';
-    if (path.startsWith('/builder')) return 'Resume Builder';
-    if (path.startsWith('/recommendations')) return 'AI Recommendations';
+    if (path.startsWith('/guides')) return 'Resume Guides';
+    if (path.startsWith('/ats-check')) return 'ATS Text Preview';
+    if (path.startsWith('/recommendations')) return 'Recommendations';
     if (path.startsWith('/help')) return 'Help & Support';
     return 'Workspace';
   };
@@ -187,18 +197,22 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
         </div>
       </div>
 
-      {/* Right side: Quick Actions, Notifications, Profile */}
-      <div className="flex items-center gap-2.5 sm:gap-3.5">
-        {/* Upload Resume Quick Button */}
-        <Button
-          size="sm"
-          variant="primary"
-          leftIcon={<PlusCircle className="w-4 h-4" />}
-          onClick={() => navigate('/analyze')}
-          className="hidden sm:inline-flex"
+      {/* Right side: Theme Toggle, Notifications, Profile */}
+      <div className="flex items-center gap-2 sm:gap-3">
+        {/* Theme Toggle Button */}
+        <button
+          type="button"
+          onClick={toggleTheme}
+          className="p-2 rounded-lg border border-slate-200/80 text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
         >
-          Analyze Resume
-        </Button>
+          {theme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Moon className="w-4 h-4" />
+          )}
+        </button>
 
         {/* Notifications Icon Button */}
         <div className="relative" ref={notificationsRef}>
@@ -213,7 +227,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
           >
             <Bell className="w-5 h-5" />
             {hasUnread && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-indigo-600 rounded-full ring-2 ring-white" />
+              <span
+                className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center leading-none ring-2 ring-white dark:ring-[#0a0a0a]"
+                aria-label="1 unread notification"
+              >
+                1
+              </span>
             )}
           </button>
 
@@ -336,6 +355,20 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
           )}
         </div>
       </div>
+
+      {/* Smooth Animated Sign Out Overlay */}
+      {isSigningOut && (
+        <div
+          className="fixed inset-0 z-50 bg-white/80 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center transition-opacity duration-200"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 flex items-center gap-3 shadow-lg">
+            <div className="w-4 h-4 border-2 border-slate-300 border-t-slate-900 dark:border-neutral-700 dark:border-t-white rounded-full animate-spin" />
+            <span className="text-sm font-semibold text-slate-900">Signing out...</span>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

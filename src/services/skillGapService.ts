@@ -15,6 +15,7 @@ import {
 import { auth } from '../lib/firebase/auth';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
+import { stripUndefinedDeep } from '../lib/firebase/sanitize';
 import {
   SkillGapRequest,
   SkillGapResult,
@@ -154,15 +155,18 @@ export async function saveSkillRoadmap(
 
   if (currentUser) {
     try {
-      await setDoc(roadmapDocRef, {
-        ...data,
-        id: roadmapId,
-        userId,
-        completedItemIds: data.completedItemIds || [],
-        progressPercentage,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        roadmapDocRef,
+        stripUndefinedDeep({
+          ...data,
+          id: roadmapId,
+          userId,
+          completedItemIds: data.completedItemIds || [],
+          progressPercentage,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
       saveLocalSkillRoadmap(userId, localRoadmap);
       return localRoadmap;
     } catch (err) {
@@ -317,12 +321,15 @@ export async function updateRoadmapProgress(
   if (currentUser) {
     try {
       const docRef = doc(db, 'skillRoadmaps', id);
-      await updateDoc(docRef, {
-        completedItemIds,
-        progressPercentage,
-        roadmapStages: updatedStages,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(
+        docRef,
+        stripUndefinedDeep({
+          completedItemIds,
+          progressPercentage,
+          roadmapStages: updatedStages,
+          updatedAt: serverTimestamp(),
+        })
+      );
       updateLocalSkillRoadmap(userId, id, {
         completedItemIds,
         progressPercentage,
@@ -382,10 +389,10 @@ export async function updateSkillRoadmap(
   if (currentUser) {
     try {
       const docRef = doc(db, 'skillRoadmaps', id);
-      const firestorePayload: Record<string, unknown> = {
+      const firestorePayload = stripUndefinedDeep<Record<string, unknown>>({
         ...updates,
         updatedAt: serverTimestamp(),
-      };
+      });
       delete firestorePayload.id;
       delete firestorePayload.userId;
       delete firestorePayload.createdAt;

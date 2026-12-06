@@ -38,15 +38,9 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     title: 'Tools',
     items: [
       {
-        name: 'Resume Builder',
-        href: '/builder',
-        iconName: 'FileCode',
-        badge: 'Beta',
-      },
-      {
-        name: 'AI Recommendations',
+        name: 'Recommendations',
         href: '/recommendations',
-        iconName: 'Sparkles',
+        iconName: 'SlidersHorizontal',
       },
       {
         name: 'Skill Gap & Roadmap',
@@ -59,6 +53,16 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
         href: '/applications',
         iconName: 'ClipboardList',
         activeMatchPrefixes: ['/applications', '/tracker'],
+      },
+      {
+        name: 'ATS Text Preview',
+        href: '/ats-check',
+        iconName: 'FileCheck',
+      },
+      {
+        name: 'Resume Guides',
+        href: '/guides',
+        iconName: 'BookOpen',
       },
     ],
   },
@@ -84,5 +88,6 @@ export const PUBLIC_NAV_LINKS: PublicNavLink[] = [
   { name: 'How It Works', href: '/#how-it-works' },
   { name: 'Resume Analyzer', href: '/demo/analysis', authenticatedHref: '/analyze' },
   { name: 'Job Match', href: '/demo/job-match', authenticatedHref: '/job-match' },
-  { name: 'Knowledge Hub', href: '/help' },
+  { name: 'Guides', href: '/guides' },
+  { name: 'Help & FAQ', href: '/help' },
 ];

@@ -6,9 +6,11 @@ import {
   Briefcase,
   History,
   FileCode,
-  Sparkles,
+  SlidersHorizontal,
   Compass,
   ClipboardList,
+  BookOpen,
+  FileCheck,
   Settings,
   HelpCircle,
   LogOut,
@@ -48,7 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const iconProps = {
       className: cn(
         'w-5 h-5 shrink-0 transition-colors',
-        isActive ? 'text-indigo-600' : 'text-slate-500 group-hover:text-slate-800'
+        isActive ? 'text-slate-900 dark:text-neutral-100' : 'text-slate-500 group-hover:text-slate-800'
       ),
     };
 
@@ -63,12 +65,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         return <History {...iconProps} />;
       case 'FileCode':
         return <FileCode {...iconProps} />;
-      case 'Sparkles':
-        return <Sparkles {...iconProps} />;
+      case 'SlidersHorizontal':
+        return <SlidersHorizontal {...iconProps} />;
       case 'Compass':
         return <Compass {...iconProps} />;
       case 'ClipboardList':
         return <ClipboardList {...iconProps} />;
+      case 'BookOpen':
+        return <BookOpen {...iconProps} />;
+      case 'FileCheck':
+        return <FileCheck {...iconProps} />;
       case 'Settings':
         return <Settings {...iconProps} />;
       case 'HelpCircle':
@@ -81,8 +87,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     cn(
       'group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 relative select-none',
       isActive
-        ? 'bg-indigo-50/80 text-indigo-700 font-semibold shadow-2xs'
-        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70',
+        ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/80'
+        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 border border-transparent',
       isCollapsed && 'justify-center px-2'
     );
 
@@ -97,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-16 flex items-center justify-between px-5 border-b border-slate-100 shrink-0">
         {!isCollapsed ? (
           <div className="flex items-center justify-between w-full">
-            <Logo href="/dashboard" size="lg" />
+            <Logo href="/" size="lg" />
             {onCloseMobile && (
               <button
                 type="button"
@@ -111,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         ) : (
           <div className="mx-auto">
-            <Logo href="/dashboard" size="sm" />
+            <Logo href="/" size="sm" />
           </div>
         )}
       </div>
@@ -209,8 +215,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <p className="text-xs font-bold text-slate-900 truncate leading-tight">
                 {displayName}
               </p>
-              <div className="flex items-center gap-1.5 mt-0.5">
-                <span className="text-[11px] font-medium text-indigo-600 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-100/80">
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="inline-flex items-center text-[11px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md border border-slate-200/80 leading-none">
                   {role}
                 </span>
               </div>
