@@ -112,7 +112,7 @@ export async function uploadResume(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 6000);
 
   let response: Response;
   try {
@@ -126,7 +126,7 @@ export async function uploadResume(
     });
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Resume upload timed out after 15 seconds.');
+      throw new Error('Resume upload timed out after 6 seconds.');
     }
     const msg = err instanceof Error ? err.message : 'Network error during upload';
     throw new Error(`Resume upload failed: ${msg}`);
@@ -838,36 +838,78 @@ export async function deleteResume(
   try {
     const existing = await getResume(resumeId, true);
     if (!existing) {
-      throw new Error('Resume not found or access denied.');
+      deleteLocalResume(currentUser.uid, resumeId);
+      clearResumesCache(currentUser.uid);
+      clearResumeTextCache(resumeId);
+      if (!resumeId.startsWith('local-')) {
+        await deleteDoc(doc(db, 'resumes', resumeId)).catch(() => {});
+      }
+      return { softDeleted: false };
     }
 
     // Backend-managed private storage deletion (preserves soft-delete vs reference-counted hard delete)
     if (existing.storageProvider === 'backend_fs' || existing.storageKey) {
       const idToken = await currentUser.getIdToken();
       const forceQuery = options?.forcePermanent ? '?forcePermanent=true' : '';
-      const delRes = await fetch(
-        buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}${forceQuery}`),
-        {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
-        }
-      );
+      const delController = new AbortController();
+      const delTimer = setTimeout(() => delController.abort(), 5000);
+      let delRes: Response | null = null;
+      let backendDeleted = false;
+      let backendSoftDeleted = false;
 
-      if (!delRes.ok && delRes.status !== 404) {
-        const errMsg = await parseResumeApiError(
-          delRes,
-          'Unable to delete resume from private storage.'
+      try {
+        delRes = await fetch(
+          buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}${forceQuery}`),
+          {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+            },
+            signal: delController.signal,
+          }
         );
-        throw new Error(errMsg);
+
+        if (delRes.ok) {
+          const delBody = (await delRes.json()) as { softDeleted?: boolean };
+          backendDeleted = true;
+          backendSoftDeleted = Boolean(delBody.softDeleted);
+        } else if (delRes.status === 404) {
+          backendDeleted = true;
+        } else if (delRes.status === 401 || delRes.status === 403) {
+          const errMsg = await parseResumeApiError(
+            delRes,
+            'Permission denied while deleting resume.'
+          );
+          throw new Error(errMsg);
+        }
+      } catch (fetchErr: any) {
+        if (fetchErr instanceof Error && /permission denied/i.test(fetchErr.message)) {
+          throw fetchErr;
+        }
+        console.warn('[ResumeService] Backend delete unreachable/timed out; falling back to Firestore/local removal:', fetchErr);
+      } finally {
+        clearTimeout(delTimer);
       }
 
-      const delBody = delRes.ok ? ((await delRes.json()) as { softDeleted?: boolean }) : { softDeleted: false };
+      if (!backendDeleted) {
+        // Fallback: soft-delete or delete Firestore record so library removal never blocks on backend outage
+        const relatedAnalyses = await getAnalysesForResume(resumeId).catch(() => []);
+        const docRef = doc(db, 'resumes', resumeId);
+        if (relatedAnalyses.length > 0 && !options?.forcePermanent) {
+          await updateDoc(docRef, {
+            deletedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          backendSoftDeleted = true;
+        } else {
+          await deleteDoc(docRef).catch(() => {});
+        }
+      }
+
       deleteLocalResume(currentUser.uid, resumeId);
       clearResumesCache(currentUser.uid);
       clearResumeTextCache(resumeId);
-      return { softDeleted: Boolean(delBody.softDeleted) };
+      return { softDeleted: backendSoftDeleted };
     }
 
     // Legacy Firebase Storage / Firestore record deletion

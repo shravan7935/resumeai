@@ -1,15 +1,26 @@
 import crypto from 'crypto';
+import { createRequire } from 'module';
 
 let cachedAppPromise: Promise<any> | null = null;
+const nodeRequire = createRequire(import.meta.url);
 
 async function getExpressApp() {
   if (!cachedAppPromise) {
-    cachedAppPromise = import('../server/app')
-      .then((mod) => mod.app)
-      .catch((err) => {
-        cachedAppPromise = null;
-        throw err;
-      });
+    cachedAppPromise = (async () => {
+      try {
+        const bundled = nodeRequire('./_bundle/app.cjs');
+        if (bundled?.app) {
+          return bundled.app;
+        }
+      } catch {
+        // Fallback to direct TypeScript/ESM import in local dev & Vitest
+      }
+      const mod = await import('../server/app');
+      return mod.app;
+    })().catch((err) => {
+      cachedAppPromise = null;
+      throw err;
+    });
   }
   return cachedAppPromise;
 }
@@ -37,11 +48,20 @@ export default async function vercelApiHandler(req: any, res: any) {
   try {
     const app = await getExpressApp();
     return app(req, res);
-  } catch (err) {
+  } catch (err: any) {
     const requestId =
       (typeof req?.headers?.['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) ||
       crypto.randomUUID();
-    console.error(`[ResumeAI Vercel] [${requestId}] Serverless handler initialization failed:`, err);
+    const errorCode =
+      typeof err?.code === 'string' && err.code
+        ? err.code
+        : err instanceof Error
+        ? err.name
+        : 'UNKNOWN_INIT_ERROR';
+    console.error(
+      `[ResumeAI Vercel] [${requestId}] Serverless handler initialization failed (${errorCode}):`,
+      err
+    );
     if (res && !res.headersSent) {
       res.statusCode = 500;
       res.setHeader?.('Content-Type', 'application/json');
@@ -51,7 +71,7 @@ export default async function vercelApiHandler(req: any, res: any) {
           success: false,
           error: {
             code: 'SERVERLESS_INIT_FAILED',
-            message: 'Backend server failed to initialize on this runtime.',
+            message: `Backend server failed to initialize on this runtime (${errorCode}).`,
           },
           requestId,
         })

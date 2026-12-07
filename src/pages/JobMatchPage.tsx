@@ -377,24 +377,30 @@ export const JobMatchPage: React.FC = () => {
   // Delete Saved Resume Record
   const handleConfirmDeleteResume = async () => {
     if (!resumeToDelete || !resumeToDelete.id) return;
+    const targetResume = resumeToDelete;
+    const previousResumes = resumes;
+    const remaining = resumes.filter((r) => r.id !== targetResume.id);
+
+    // Optimistically update library UI immediately for snappy UX
     setIsDeletingResume(true);
+    setResumes(remaining);
+    if (selectedResumeId === targetResume.id) {
+      setSelectedResumeId(remaining.length > 0 ? remaining[0].id : '');
+    }
+    if (modalResumeId === targetResume.id) {
+      setModalResumeId(remaining.length > 0 ? remaining[0].id : '');
+    }
+    setResumeToDelete(null);
+
     try {
-      await deleteResume(resumeToDelete.id);
-      const remaining = resumes.filter((r) => r.id !== resumeToDelete.id);
-      setResumes(remaining);
-      if (selectedResumeId === resumeToDelete.id) {
-        setSelectedResumeId(remaining.length > 0 ? remaining[0].id : '');
-      }
-      if (modalResumeId === resumeToDelete.id) {
-        setModalResumeId(remaining.length > 0 ? remaining[0].id : '');
-      }
-      toast.success('Resume removed', `${resumeToDelete.fileName} has been deleted from your saved resumes.`);
+      await deleteResume(targetResume.id);
+      toast.success('Resume removed', `${targetResume.fileName} has been deleted from your saved resumes.`);
     } catch (err) {
+      setResumes(previousResumes);
       const msg = err instanceof Error ? err.message : 'Could not remove resume.';
       toast.error('Delete Failed', msg);
     } finally {
       setIsDeletingResume(false);
-      setResumeToDelete(null);
     }
   };
 

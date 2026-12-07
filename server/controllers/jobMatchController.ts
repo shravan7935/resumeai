@@ -393,7 +393,8 @@ ${wrappedResume}`;
       systemInstruction,
       responseSchema: jobMatchSchema,
       temperature: 0.2,
-      maxOutputTokens: 3200,
+      maxOutputTokens: 2200,
+      perAttemptTimeoutMs: 12000,
       onRetry: () => {
         metrics.geminiRetries++;
       },
