@@ -197,7 +197,8 @@ CRITICAL INTEGRITY & SECURITY MANDATES:
    - Stage 4: Interview & Job Preparation
 5. RESOURCES: Only recommend free, authoritative learning resources (official documentation such as MDN Web Docs, react.dev, docs.python.org, freeCodeCamp, etc.). Never invent fake course names or certificate URLs.
 6. READINESS SCORE: Calculated as: Math.round(((matchedSkillsCount * 1.0 + partialSkillsCount * 0.5) / totalIdentifiedSkills) * 100). Keep numbers consistent.
-7. Return strictly valid JSON with keys: readiness, matchedSkills, partiallyMatchedSkills, missingSkills, roadmapStages.`;
+7. CONCISENESS & SCHEMA: Keep each stage to 2-3 focused items with concise 1-sentence descriptions so output stays fast. Always include \`readiness.highPriorityGaps\` (array of strings) and \`items\` (array) on all 4 stages.
+8. Return strictly valid JSON with keys: readiness, matchedSkills, partiallyMatchedSkills, missingSkills, roadmapStages.`;
 
         const userPrompt = `Please evaluate candidate skill readiness and generate a 4-stage personalized learning roadmap:
 
@@ -373,7 +374,8 @@ ${wrappedResume}`;
           systemInstruction,
           responseSchema: skillGapSchema,
           temperature: 0.25,
-          maxOutputTokens: 3200,
+          maxOutputTokens: 2400,
+          perAttemptTimeoutMs: 12000,
           onRetry: () => {
             metrics.geminiRetries++;
           },
@@ -391,7 +393,7 @@ ${wrappedResume}`;
       }
     }
 
-    if (!analysisResult) {
+    if (!analysisResult || !Array.isArray(analysisResult.roadmapStages) || analysisResult.roadmapStages.length === 0) {
       analysisResult = synthesizeSkillGapAnalysis(
         candidateResumeText,
         effectiveRole,
@@ -399,16 +401,92 @@ ${wrappedResume}`;
       );
     }
 
-    if (Array.isArray(analysisResult.roadmapStages)) {
-      analysisResult.roadmapStages.forEach((stage: any, sIdx: number) => {
-        if (Array.isArray(stage.items)) {
-          stage.items.forEach((item: any, iIdx: number) => {
-            if (!item.id) item.id = `stage-${sIdx + 1}-item-${iIdx + 1}`;
-            if (!item.status) item.status = 'not_started';
-          });
-        }
-      });
-    }
+    const matchedSkills = Array.isArray(analysisResult.matchedSkills) ? analysisResult.matchedSkills : [];
+    const partiallyMatchedSkills = Array.isArray(analysisResult.partiallyMatchedSkills)
+      ? analysisResult.partiallyMatchedSkills
+      : [];
+    const missingSkills = Array.isArray(analysisResult.missingSkills) ? analysisResult.missingSkills : [];
+    const rawReadiness =
+      analysisResult.readiness && typeof analysisResult.readiness === 'object'
+        ? analysisResult.readiness
+        : {};
+    const totalIdentifiedSkills =
+      typeof rawReadiness.totalIdentifiedSkills === 'number'
+        ? rawReadiness.totalIdentifiedSkills
+        : matchedSkills.length + partiallyMatchedSkills.length + missingSkills.length;
+    const matchedSkillsCount =
+      typeof rawReadiness.matchedSkillsCount === 'number'
+        ? rawReadiness.matchedSkillsCount
+        : matchedSkills.length;
+    const partialSkillsCount =
+      typeof rawReadiness.partialSkillsCount === 'number'
+        ? rawReadiness.partialSkillsCount
+        : partiallyMatchedSkills.length;
+    const missingSkillsCount =
+      typeof rawReadiness.missingSkillsCount === 'number'
+        ? rawReadiness.missingSkillsCount
+        : missingSkills.length;
+    const computedScore =
+      totalIdentifiedSkills > 0
+        ? Math.round(((matchedSkillsCount * 1.0 + partialSkillsCount * 0.5) / totalIdentifiedSkills) * 100)
+        : 0;
+    const readinessScore =
+      typeof rawReadiness.readinessScore === 'number' ? rawReadiness.readinessScore : computedScore;
+
+    const normalizedReadiness = {
+      totalIdentifiedSkills,
+      matchedSkillsCount,
+      partialSkillsCount,
+      missingSkillsCount,
+      readinessScore,
+      readinessLevel:
+        typeof rawReadiness.readinessLevel === 'string' && rawReadiness.readinessLevel
+          ? rawReadiness.readinessLevel
+          : readinessScore >= 75
+          ? 'Strong Match'
+          : readinessScore >= 50
+          ? 'Moderate Match'
+          : 'Needs Upskilling',
+      calculationFormula:
+        typeof rawReadiness.calculationFormula === 'string' && rawReadiness.calculationFormula
+          ? rawReadiness.calculationFormula
+          : `(${matchedSkillsCount} * 1.0 + ${partialSkillsCount} * 0.5) / ${Math.max(totalIdentifiedSkills, 1)}`,
+      summaryText:
+        typeof rawReadiness.summaryText === 'string' && rawReadiness.summaryText
+          ? rawReadiness.summaryText
+          : `Evaluated ${totalIdentifiedSkills} role competencies for ${effectiveRole}.`,
+      highPriorityGaps: Array.isArray(rawReadiness.highPriorityGaps)
+        ? rawReadiness.highPriorityGaps
+        : missingSkills
+            .filter((s: any) => s?.importance === 'High')
+            .slice(0, 5)
+            .map((s: any) => String(s.skill || ''))
+            .filter(Boolean),
+    };
+
+    const normalizedStages = analysisResult.roadmapStages.map((stage: any, sIdx: number) => ({
+      stageNumber: typeof stage?.stageNumber === 'number' ? stage.stageNumber : sIdx + 1,
+      title: typeof stage?.title === 'string' && stage.title ? stage.title : `Stage ${sIdx + 1}`,
+      description: typeof stage?.description === 'string' ? stage.description : '',
+      estimatedDuration:
+        typeof stage?.estimatedDuration === 'string' && stage.estimatedDuration
+          ? stage.estimatedDuration
+          : '1-2 weeks',
+      items: Array.isArray(stage?.items)
+        ? stage.items.map((item: any, iIdx: number) => ({
+            ...item,
+            id: item?.id || `stage-${sIdx + 1}-item-${iIdx + 1}`,
+            skill: typeof item?.skill === 'string' ? item.skill : 'Core Skill',
+            priority: typeof item?.priority === 'string' ? item.priority : 'Medium',
+            estimatedDuration:
+              typeof item?.estimatedDuration === 'string' ? item.estimatedDuration : '3-5 days',
+            keyObjectives: Array.isArray(item?.keyObjectives) ? item.keyObjectives : [],
+            practicalExercises: Array.isArray(item?.practicalExercises) ? item.practicalExercises : [],
+            resources: Array.isArray(item?.resources) ? item.resources : [],
+            status: item?.status || 'not_started',
+          }))
+        : [],
+    }));
 
     const payload = {
       resumeId: resumeId.trim(),
@@ -416,11 +494,11 @@ ${wrappedResume}`;
       targetRole: effectiveRole,
       jobDescriptionProvided: Boolean(trimmedJobDesc),
       jobDescription: trimmedJobDesc || undefined,
-      readiness: analysisResult.readiness,
-      matchedSkills: analysisResult.matchedSkills || [],
-      partiallyMatchedSkills: analysisResult.partiallyMatchedSkills || [],
-      missingSkills: analysisResult.missingSkills || [],
-      roadmapStages: analysisResult.roadmapStages || [],
+      readiness: normalizedReadiness,
+      matchedSkills,
+      partiallyMatchedSkills,
+      missingSkills,
+      roadmapStages: normalizedStages,
     };
 
     const duration = Date.now() - startTime;

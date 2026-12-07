@@ -6,6 +6,7 @@ import request from 'supertest';
 import { app, userAiRequestTimestamps, activeOperationLocks } from '../../server';
 import { getServerConfig } from '../../server/config/env';
 import vercelApiHandler from '../../api/index';
+import { buildGeminiAnalysisConfig, callGeminiWithFallback } from '../../server/geminiService';
 import { analysisJobRepository } from '../../server/repositories/analysisJobRepository';
 import { resumeMetadataRepository } from '../../server/repositories/resumeMetadataRepository';
 import {
@@ -467,5 +468,55 @@ describe('Production Resume Analysis Failure Diagnostics & Serverless Checks', (
     expect(mockReq.url).toBe('/api/health?check=1');
     expect(res.statusCode).toBe(200);
     expect(res.body.status).toBe('ok');
+  });
+
+  it('14. buildGeminiAnalysisConfig omits thinkingConfig on flash-lite models that reject it', () => {
+    const cfg35Lite = buildGeminiAnalysisConfig({
+      modelName: 'gemini-3.5-flash-lite',
+      systemInstruction: 'Return JSON',
+    });
+    const cfgLatestLite = buildGeminiAnalysisConfig({
+      modelName: 'gemini-flash-lite-latest',
+      systemInstruction: 'Return JSON',
+    });
+    const cfg31Lite = buildGeminiAnalysisConfig({
+      modelName: 'gemini-3.1-flash-lite',
+      systemInstruction: 'Return JSON',
+    });
+
+    expect(cfg35Lite.thinkingConfig).toBeUndefined();
+    expect(cfgLatestLite.thinkingConfig).toBeUndefined();
+    expect(cfg31Lite.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
+  it('15. callGeminiWithFallback fails over past model-specific 400 INVALID_ARGUMENT to working backup model', async () => {
+    const prevModel = process.env.GEMINI_MODEL;
+    const prevFallback = process.env.GEMINI_FALLBACK_MODELS;
+    process.env.GEMINI_MODEL = 'gemini-3.6-flash';
+    process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite,gemini-3-flash-preview';
+
+    const attempted: string[] = [];
+    try {
+      const result = await callGeminiWithFallback(async (modelName) => {
+        attempted.push(modelName);
+        if (modelName === 'gemini-3.6-flash') {
+          throw new Error('504 DEADLINE_EXCEEDED');
+        }
+        if (modelName === 'gemini-3.5-flash-lite') {
+          throw new Error('400 INVALID_ARGUMENT: Request contains an invalid argument.');
+        }
+        return { ok: true, modelName };
+      }, 'req-fallback-invalid-arg');
+
+      expect(result).toEqual({ ok: true, modelName: 'gemini-3-flash-preview' });
+      expect(attempted).toEqual([
+        'gemini-3.6-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3-flash-preview',
+      ]);
+    } finally {
+      process.env.GEMINI_MODEL = prevModel;
+      process.env.GEMINI_FALLBACK_MODELS = prevFallback;
+    }
   });
 });

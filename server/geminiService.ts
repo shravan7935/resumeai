@@ -11,7 +11,7 @@ import { GoogleGenAI, Type } from '@google/genai';
  * environment variable, defaulting to 'gemini-3.6-flash'.
  */
 export function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.6-flash';
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-3-flash-preview';
 }
 
 export function getGeminiFallbackModels(): string[] {
@@ -26,15 +26,12 @@ export function getGeminiFallbackModels(): string[] {
       : process.env.NODE_ENV === 'test'
         ? []
         : [
+            'gemini-3.1-flash-lite',
+            'gemini-3.1-flash-lite-preview',
             'gemini-3.5-flash-lite',
             'gemini-flash-lite-latest',
             'gemini-3.5-flash',
-            'gemini-3.1-flash-lite-preview',
-            'gemini-3-flash-preview',
-            'gemini-3.1-flash-lite',
-            'gemini-4-neon',
-            'gemini-4-hydrogen',
-            'gemini-4-carbon',
+            'gemini-3.6-flash',
           ];
 
   const seen = new Set<string>([primary]);
@@ -112,10 +109,12 @@ export function buildGeminiAnalysisConfig(params: {
 }): Record<string, any> {
   const lower = params.modelName.toLowerCase();
   const supportsZeroThinking =
-    lower.includes('gemini-2.5') ||
-    lower.includes('gemini-3') ||
-    lower.includes('gemini-4') ||
-    lower.includes('flash');
+    (lower.includes('gemini-2.5') ||
+      lower.includes('gemini-3') ||
+      lower.includes('gemini-4') ||
+      lower.includes('flash')) &&
+    !lower.includes('3.5-flash-lite') &&
+    !lower.includes('flash-lite-latest');
 
   // Finite-state responseSchema decoding causes latency spikes on full flash / gemini-4 models,
   // whereas flash-lite models handle full responseSchema cleanly.
@@ -334,7 +333,6 @@ export async function callGeminiWithFallback<T>(
         errLower.includes('permission_denied') ||
         errLower.includes('401') ||
         errLower.includes('403') ||
-        errLower.includes('invalid_argument') ||
         errLower.includes('malformed');
 
       if (isPermanentAuthOrInput || i === models.length - 1) {

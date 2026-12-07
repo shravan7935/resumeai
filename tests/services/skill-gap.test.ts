@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   generateSkillGapAnalysis,
+  normalizeSkillGapResult,
   updateRoadmapProgress,
   exportSkillRoadmapMarkdown,
   SkillGapError,
@@ -354,6 +355,26 @@ describe('Skill Gap & Job Tracker Services', () => {
       expect(sorted[1].company).toBe('Google');
       expect(sorted[2].company).toBe('Meta');
       expect(sorted[3].company).toBe('Microsoft');
+    });
+
+    it('normalizes partial SkillGapResult payloads with missing nested arrays safely', () => {
+      const partial = {
+        resumeId: 'res-1',
+        resumeFileName: 'functionalsample.pdf',
+        targetRole: 'Software Engineer',
+        jobDescriptionProvided: false,
+        readiness: {
+          readinessScore: 55,
+        },
+        roadmapStages: [{ stageNumber: 1, title: 'Stage 1', description: '', estimatedDuration: '1w' }],
+      } as unknown as SkillGapResult;
+
+      const normalized = normalizeSkillGapResult(partial);
+      expect(normalized.matchedSkills).toEqual([]);
+      expect(normalized.partiallyMatchedSkills).toEqual([]);
+      expect(normalized.missingSkills).toEqual([]);
+      expect(normalized.readiness.highPriorityGaps).toEqual([]);
+      expect(normalized.roadmapStages[0].items).toEqual([]);
     });
   });
 });

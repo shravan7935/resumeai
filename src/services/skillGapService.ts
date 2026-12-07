@@ -40,6 +40,71 @@ export class SkillGapError extends Error {
 }
 
 /**
+ * Normalizes a SkillGapResult payload so optional/omitted arrays and readiness subfields
+ * never cause undefined `.length` crashes in the UI.
+ */
+export function normalizeSkillGapResult<T extends SkillGapResult>(raw: T): T {
+  const matchedSkills = Array.isArray(raw?.matchedSkills) ? raw.matchedSkills : [];
+  const partiallyMatchedSkills = Array.isArray(raw?.partiallyMatchedSkills)
+    ? raw.partiallyMatchedSkills
+    : [];
+  const missingSkills = Array.isArray(raw?.missingSkills) ? raw.missingSkills : [];
+  const roadmapStages = Array.isArray(raw?.roadmapStages)
+    ? raw.roadmapStages.map((stage, sIdx) => ({
+        ...stage,
+        stageNumber: typeof stage?.stageNumber === 'number' ? stage.stageNumber : sIdx + 1,
+        items: Array.isArray(stage?.items)
+          ? stage.items.map((item, iIdx) => ({
+              ...item,
+              id: item?.id || `stage-${sIdx + 1}-item-${iIdx + 1}`,
+              keyObjectives: Array.isArray(item?.keyObjectives) ? item.keyObjectives : [],
+              practicalExercises: Array.isArray(item?.practicalExercises)
+                ? item.practicalExercises
+                : [],
+              resources: Array.isArray(item?.resources) ? item.resources : [],
+              status: item?.status || 'not_started',
+            }))
+          : [],
+      }))
+    : [];
+
+  const rawReadiness = raw?.readiness || ({} as SkillGapResult['readiness']);
+  return {
+    ...raw,
+    matchedSkills,
+    partiallyMatchedSkills,
+    missingSkills,
+    roadmapStages,
+    readiness: {
+      totalIdentifiedSkills:
+        typeof rawReadiness.totalIdentifiedSkills === 'number'
+          ? rawReadiness.totalIdentifiedSkills
+          : matchedSkills.length + partiallyMatchedSkills.length + missingSkills.length,
+      matchedSkillsCount:
+        typeof rawReadiness.matchedSkillsCount === 'number'
+          ? rawReadiness.matchedSkillsCount
+          : matchedSkills.length,
+      partialSkillsCount:
+        typeof rawReadiness.partialSkillsCount === 'number'
+          ? rawReadiness.partialSkillsCount
+          : partiallyMatchedSkills.length,
+      missingSkillsCount:
+        typeof rawReadiness.missingSkillsCount === 'number'
+          ? rawReadiness.missingSkillsCount
+          : missingSkills.length,
+      readinessScore:
+        typeof rawReadiness.readinessScore === 'number' ? rawReadiness.readinessScore : 0,
+      readinessLevel: rawReadiness.readinessLevel || 'Needs Improvement',
+      calculationFormula: rawReadiness.calculationFormula || '',
+      summaryText: rawReadiness.summaryText || '',
+      highPriorityGaps: Array.isArray(rawReadiness.highPriorityGaps)
+        ? rawReadiness.highPriorityGaps
+        : [],
+    },
+  };
+}
+
+/**
  * Calls the secure backend endpoint /api/skill-gap with the user's ID token.
  */
 export async function generateSkillGapAnalysis(
@@ -114,7 +179,7 @@ export async function generateSkillGapAnalysis(
     }
 
     const payload = await response.json();
-    return payload.data || payload;
+    return normalizeSkillGapResult(payload.data || payload);
   } catch (err: unknown) {
     if (err instanceof SkillGapError) {
       throw err;
@@ -140,8 +205,9 @@ export async function saveSkillRoadmap(
   const roadmapDocRef = doc(collection(db, 'skillRoadmaps'));
   const roadmapId = roadmapDocRef.id;
 
-  const totalItems = data.roadmapStages.reduce((acc, s) => acc + s.items.length, 0);
-  const completedCount = (data.completedItemIds || []).length;
+  const normalizedData = normalizeSkillGapResult(data);
+  const totalItems = normalizedData.roadmapStages.reduce((acc, s) => acc + s.items.length, 0);
+  const completedCount = (normalizedData.completedItemIds || []).length;
   const progressPercentage = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
 
   const localRoadmap: SavedSkillRoadmap = {
@@ -190,7 +256,7 @@ export async function getUserSkillRoadmaps(limitCount: number = 30): Promise<Sav
   if (!currentUser) {
     const activeLocal = getActiveLocalUser();
     if (activeLocal) {
-      return getLocalSkillRoadmaps(activeLocal.uid);
+      return getLocalSkillRoadmaps(activeLocal.uid).map((r) => normalizeSkillGapResult(r));
     }
     return [];
   }
@@ -208,10 +274,12 @@ export async function getUserSkillRoadmaps(limitCount: number = 30): Promise<Sav
 
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as SavedSkillRoadmap;
-      roadmaps.push({
-        ...data,
-        id: docSnap.id,
-      });
+      roadmaps.push(
+        normalizeSkillGapResult({
+          ...data,
+          id: docSnap.id,
+        })
+      );
     });
 
     // Cache to localStore

@@ -295,26 +295,26 @@ export const SkillGapPage: React.FC = () => {
   // Progress Calculation Helper
   const calculateProgress = (result: SkillGapResult | null, completed: string[]): number => {
     if (!result) return 0;
-    const total = result.roadmapStages.reduce((acc, s) => acc + s.items.length, 0);
+    const total = (result.roadmapStages || []).reduce((acc, s) => acc + (s.items || []).length, 0);
     return total > 0 ? Math.round((completed.length / total) * 100) : 0;
   };
 
   const totalRoadmapItems = activeResult
-    ? activeResult.roadmapStages.reduce((acc, s) => acc + s.items.length, 0)
+    ? (activeResult.roadmapStages || []).reduce((acc, s) => acc + (s.items || []).length, 0)
     : 0;
   const currentProgressPercent = calculateProgress(activeResult, completedItemIds);
 
   const filteredSkills = activeResult
     ? skillFilter === 'matched'
-      ? activeResult.matchedSkills
+      ? activeResult.matchedSkills || []
       : skillFilter === 'partial'
-      ? activeResult.partiallyMatchedSkills
+      ? activeResult.partiallyMatchedSkills || []
       : skillFilter === 'missing'
-      ? activeResult.missingSkills
+      ? activeResult.missingSkills || []
       : [
-          ...activeResult.matchedSkills,
-          ...activeResult.partiallyMatchedSkills,
-          ...activeResult.missingSkills,
+          ...(activeResult.matchedSkills || []),
+          ...(activeResult.partiallyMatchedSkills || []),
+          ...(activeResult.missingSkills || []),
         ]
     : [];
 
@@ -707,14 +707,14 @@ export const SkillGapPage: React.FC = () => {
                     </div>
 
                     {/* High Priority Gaps Callout */}
-                    {activeResult.readiness.highPriorityGaps.length > 0 && (
+                    {(activeResult.readiness?.highPriorityGaps || []).length > 0 && (
                       <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200/90 space-y-1.5">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
                           <AlertTriangle className="w-4 h-4 text-amber-600" />
                           <span>Highest Priority Gaps to Address</span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          {activeResult.readiness.highPriorityGaps.map((gap, i) => (
+                          {(activeResult.readiness?.highPriorityGaps || []).map((gap, i) => (
                             <span
                               key={i}
                               className="text-xs bg-white text-amber-900 border border-amber-300 font-semibold px-2.5 py-0.5 rounded-md shadow-2xs"
@@ -1131,7 +1131,10 @@ export const SkillGapPage: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredSavedRoadmaps.map((roadmap) => {
-                const totalItems = roadmap.roadmapStages.reduce((acc, s) => acc + s.items.length, 0);
+                const totalItems = (roadmap.roadmapStages || []).reduce(
+                  (acc, s) => acc + (s.items || []).length,
+                  0
+                );
                 const completedCount = (roadmap.completedItemIds || []).length;
                 const progressPct = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
 

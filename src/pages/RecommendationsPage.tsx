@@ -9,6 +9,7 @@ import {
   ArrowRight,
   FileText,
   RefreshCw,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import { Analysis, RecommendationAction, RecommendationStatus } from '../types';
