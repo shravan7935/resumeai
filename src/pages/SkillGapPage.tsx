@@ -38,6 +38,7 @@ import { Modal } from '../components/ui/Modal';
 import { ProgressBar } from '../components/ui/ProgressBar';
 import { LoadingIndicator } from '../components/ui/LoadingIndicator';
 import { useToast } from '../hooks/useToast';
+import { sanitizeExternalUrl } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { Resume, SavedSkillRoadmap, SkillGapResult, RoadmapItem } from '../types';
 import { getUserResumes, resolveResumeText } from '../services/resumeService';
@@ -1027,21 +1028,37 @@ export const SkillGapPage: React.FC = () => {
                                         Free Authoritative Resources:
                                       </span>
                                       <div className="flex flex-wrap gap-2">
-                                        {item.resources.map((res, i) => (
-                                          <a
-                                            key={i}
-                                            href={res.url || '#'}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 px-2.5 py-1 rounded-md transition-colors"
-                                          >
-                                            <span className="font-semibold">{res.title}</span>
-                                            <span className="text-[10px] text-slate-500 font-normal">
-                                              ({res.type})
-                                            </span>
-                                            <ExternalLink className="w-3 h-3 text-slate-400" />
-                                          </a>
-                                        ))}
+                                        {item.resources.map((res, i) => {
+                                          const safeResourceUrl = sanitizeExternalUrl(res.url);
+                                          if (!safeResourceUrl) {
+                                            return (
+                                              <span
+                                                key={i}
+                                                className="inline-flex items-center gap-1.5 text-xs bg-slate-100 text-slate-700 px-2.5 py-1 rounded-md"
+                                              >
+                                                <span className="font-semibold">{res.title}</span>
+                                                <span className="text-[10px] text-slate-500 font-normal">
+                                                  ({res.type})
+                                                </span>
+                                              </span>
+                                            );
+                                          }
+                                          return (
+                                            <a
+                                              key={i}
+                                              href={safeResourceUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 px-2.5 py-1 rounded-md transition-colors"
+                                            >
+                                              <span className="font-semibold">{res.title}</span>
+                                              <span className="text-[10px] text-slate-500 font-normal">
+                                                ({res.type})
+                                              </span>
+                                              <ExternalLink className="w-3 h-3 text-slate-400" />
+                                            </a>
+                                          );
+                                        })}
                                       </div>
                                     </div>
                                   )}

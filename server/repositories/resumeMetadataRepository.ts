@@ -164,6 +164,40 @@ export class ResumeMetadataRepository {
     await this.writeLocalMap(map);
   }
 
+  async update(
+    resumeId: string,
+    uid: string,
+    updates: Partial<BackendResumeRecord>,
+    idToken?: string
+  ): Promise<BackendResumeRecord> {
+    const existingLookup = await this.getById(resumeId, idToken);
+    if (!existingLookup.exists) {
+      throw new ResumeMetadataPersistenceError(
+        'Resume record not found.',
+        'RESUME_NOT_FOUND',
+        404
+      );
+    }
+    if (existingLookup.forbidden || existingLookup.record?.userId !== uid) {
+      throw new ResumeMetadataPersistenceError(
+        'You do not have permission to update this resume.',
+        'FORBIDDEN_RESOURCE',
+        403
+      );
+    }
+
+    const merged: BackendResumeRecord = {
+      ...existingLookup.record,
+      ...updates,
+      id: existingLookup.record.id,
+      userId: existingLookup.record.userId,
+      updatedAt: updates.updatedAt || new Date().toISOString(),
+    };
+
+    await this.save(merged, idToken);
+    return merged;
+  }
+
   async deleteRecord(resumeId: string, idToken?: string): Promise<void> {
     const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
     if (shouldUseRemoteFirestore(idToken) && authToken) {

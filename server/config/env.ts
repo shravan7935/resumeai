@@ -230,6 +230,21 @@ export function validateStorageConfig(cfg: ServerConfig): void {
   }
 }
 
+export function detectServerlessRuntime(
+  env: NodeJS.ProcessEnv = process.env
+): { isServerless: boolean; platform?: string } {
+  if (env.VERCEL || env.VERCEL_ENV || env.VERCEL_URL) {
+    return { isServerless: true, platform: 'vercel' };
+  }
+  if (env.AWS_LAMBDA_FUNCTION_NAME || env.AWS_EXECUTION_ENV) {
+    return { isServerless: true, platform: 'aws-lambda' };
+  }
+  if (env.NETLIFY) {
+    return { isServerless: true, platform: 'netlify' };
+  }
+  return { isServerless: false };
+}
+
 export function getServerConfig(): ServerConfig {
   const isTest = process.env.NODE_ENV === 'test';
   const port = Number(process.env.PORT) || 3000;
@@ -304,7 +319,10 @@ export function getServerConfig(): ServerConfig {
       port,
       isProduction,
     }),
-    trustProxy: resolveTrustProxyConfig(process.env.TRUST_PROXY),
+    trustProxy:
+      process.env.TRUST_PROXY === undefined && detectServerlessRuntime().platform === 'vercel'
+        ? 1
+        : resolveTrustProxyConfig(process.env.TRUST_PROXY),
     hstsMaxAgeSeconds,
     emailProvider,
     emailFrom: (process.env.EMAIL_FROM || 'ResumeAI <notifications@resumeai.local>').trim(),

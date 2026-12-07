@@ -60,6 +60,7 @@ import {
 } from '../services/jobApplicationService';
 import { getActiveResumes } from '../services/resumeService';
 import { getUserCoverLetters } from '../services/coverLetterService';
+import { sanitizeExternalUrl } from '../lib/utils';
 
 const STATUS_LABELS: Record<JobApplicationStatus, string> = {
   interested: 'Interested',
@@ -756,17 +757,20 @@ export const JobTrackerPage: React.FC = () => {
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 truncate">
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{app.company}</span>
-                        {app.jobUrl && (
-                          <a
-                            href={app.jobUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 ml-1"
-                            title="Open job posting"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        {(() => {
+                          const safeJobUrl = sanitizeExternalUrl(app.jobUrl);
+                          return safeJobUrl ? (
+                            <a
+                              href={safeJobUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 ml-1"
+                              title="Open job posting"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          ) : null;
+                        })()}
                       </div>
                     </div>
 
@@ -1514,17 +1518,20 @@ export const JobTrackerPage: React.FC = () => {
                       <span>{viewingApplication.contactEmail}</span>
                     </a>
                   )}
-                  {viewingApplication.jobUrl && (
-                    <a
-                      href={viewingApplication.jobUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-indigo-600 hover:underline font-semibold"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>View Original Job Posting</span>
-                    </a>
-                  )}
+                  {(() => {
+                    const safeJobUrl = sanitizeExternalUrl(viewingApplication.jobUrl);
+                    return safeJobUrl ? (
+                      <a
+                        href={safeJobUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-indigo-600 hover:underline font-semibold"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>View Original Job Posting</span>
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
               </div>
             )}

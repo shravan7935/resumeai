@@ -1,8 +1,18 @@
 import { auth } from '../lib/firebase/auth';
+import {
+  buildApiUrl,
+  mapErrorCodeToFriendlyMessage,
+  parseSafeApiError,
+} from '../lib/api/client';
 import { AnalysisInput, ResumeAnalysis } from '../types';
 
 export class AnalysisError extends Error {
-  constructor(message: string, public statusCode?: number) {
+  constructor(
+    message: string,
+    public statusCode?: number,
+    public code?: string,
+    public requestId?: string
+  ) {
     super(message);
     this.name = 'AnalysisError';
   }
@@ -42,15 +52,23 @@ export interface AnalysisJobState {
   };
 }
 
-async function requireAuthToken(): Promise<string> {
+async function requireAuthToken(forceRefresh = false): Promise<string> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
-    throw new AnalysisError('Authentication required to analyze resume.', 401);
+    throw new AnalysisError(
+      'Authentication required to analyze resume.',
+      401,
+      'AUTH_REQUIRED'
+    );
   }
 
-  const idToken = await currentUser.getIdToken();
+  const idToken = await currentUser.getIdToken(forceRefresh);
   if (!idToken) {
-    throw new AnalysisError('Authentication token expired or unavailable. Please sign in again.', 401);
+    throw new AnalysisError(
+      'Authentication token expired or unavailable. Please sign in again.',
+      401,
+      'INVALID_SESSION'
+    );
   }
 
   return idToken;
@@ -135,28 +153,90 @@ function buildAnalysisRequestInit(
   );
 }
 
-async function parseApiErrorResponse(response: Response, fallbackMessage: string): Promise<string> {
-  let errorMessage = fallbackMessage;
-  try {
-    const errorJson = await response.json();
-    if (typeof errorJson?.error?.message === 'string') {
-      errorMessage = errorJson.error.message;
-    } else if (typeof errorJson?.error === 'string') {
-      errorMessage = errorJson.error;
-    } else if (typeof errorJson?.message === 'string') {
-      errorMessage = errorJson.message;
-    }
-  } catch {
+async function parseSafeJsonSuccess(
+  response: Response,
+  malformedMessage: string
+): Promise<any> {
+  const headerRequestId =
+    typeof response.headers?.get === 'function'
+      ? response.headers.get('x-request-id') || undefined
+      : undefined;
+
+  if (typeof response.text === 'function') {
+    let rawText = '';
     try {
-      const errorText = await response.text();
-      if (errorText && errorText.length < 200 && !errorText.includes('<!DOCTYPE')) {
-        errorMessage = errorText;
-      }
+      rawText = await response.text();
     } catch {
-      // Keep default error message
+      throw new AnalysisError(malformedMessage, 500, 'INVALID_RESPONSE', headerRequestId);
+    }
+
+    const trimmed = rawText.trim();
+    if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+      throw new AnalysisError(
+        'Backend API endpoint returned HTML instead of JSON. Ensure the ResumeAI backend server is connected.',
+        502,
+        'API_UNAVAILABLE',
+        headerRequestId
+      );
+    }
+
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      throw new AnalysisError(malformedMessage, 500, 'INVALID_RESPONSE', headerRequestId);
     }
   }
-  return errorMessage;
+
+  if (typeof response.json === 'function') {
+    try {
+      return await response.json();
+    } catch {
+      throw new AnalysisError(malformedMessage, 500, 'INVALID_RESPONSE', headerRequestId);
+    }
+  }
+
+  throw new AnalysisError(malformedMessage, 500, 'INVALID_RESPONSE', headerRequestId);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  timeoutMessage: string,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    if (externalSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new AnalysisError(timeoutMessage, 504, 'ANALYSIS_TIMEOUT');
+    }
+    const msg = err instanceof Error ? err.message : 'Network error';
+    throw new AnalysisError(
+      `Unable to reach the analysis server (${msg}). Please check your connection or backend availability.`,
+      503,
+      'API_UNAVAILABLE'
+    );
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 /**
@@ -172,45 +252,32 @@ export async function analyzeResume(
   const { headers, body } = buildAnalysisRequestInit(input, idToken);
 
   const timeoutMs = options?.timeoutMs || 90000;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  let response: Response;
-  try {
-    response = await fetch('/api/analyze-resume', {
-      method: 'POST',
-      headers,
-      body,
-      signal: controller.signal,
-    });
-  } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      const seconds = Math.round(timeoutMs / 1000);
-      throw new AnalysisError(
-        `Resume analysis timed out after ${seconds} seconds. The server or AI model took too long to complete. Please try again.`,
-        504
-      );
-    }
-    const msg = err instanceof Error ? err.message : 'Network error';
-    throw new AnalysisError(`Network connection failure: ${msg}`, 503);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  const endpointUrl = buildApiUrl('/api/analyze-resume');
+  const seconds = Math.round(timeoutMs / 1000);
+  const response = await fetchWithTimeout(
+    endpointUrl,
+    { method: 'POST', headers, body },
+    timeoutMs,
+    `Resume analysis timed out after ${seconds} seconds. The server or AI model took too long to complete. Please try again.`
+  );
 
   if (!response.ok) {
-    const errorMessage = await parseApiErrorResponse(
+    const parsedErr = await parseSafeApiError(
       response,
       'Unable to analyze your resume right now. Please try again in a moment.'
     );
-    throw new AnalysisError(errorMessage, response.status);
+    throw new AnalysisError(
+      parsedErr.message,
+      parsedErr.statusCode,
+      parsedErr.code,
+      parsedErr.requestId
+    );
   }
 
-  let resultPayload: any;
-  try {
-    resultPayload = await response.json();
-  } catch {
-    throw new AnalysisError('Invalid server response format (expected JSON data).', 500);
-  }
+  const resultPayload = await parseSafeJsonSuccess(
+    response,
+    'Invalid server response format (expected JSON data).'
+  );
 
   const result: ResumeAnalysis = resultPayload?.data || resultPayload;
   if (!result || typeof result.overallScore !== 'number') {
@@ -228,51 +295,58 @@ export async function startAnalysisJob(
   input: AnalysisInput,
   options?: { timeoutMs?: number; attemptNumber?: number; forceRetry?: boolean }
 ): Promise<AnalysisJobState> {
-  const idToken = await requireAuthToken();
-  const { headers, body } = buildAnalysisRequestInit(input, idToken, {
+  const timeoutMs = options?.timeoutMs || 30000;
+  const endpointUrl = buildApiUrl('/api/analyze-resume/jobs');
+
+  let idToken = await requireAuthToken();
+  let reqInit = buildAnalysisRequestInit(input, idToken, {
     attemptNumber: options?.attemptNumber,
     forceRetry: options?.forceRetry,
   });
 
-  const timeoutMs = options?.timeoutMs || 30000;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let response = await fetchWithTimeout(
+    endpointUrl,
+    { method: 'POST', headers: reqInit.headers, body: reqInit.body },
+    timeoutMs,
+    'Starting the resume analysis job timed out. Please check your connection and try again.'
+  );
 
-  let response: Response;
-  try {
-    response = await fetch('/api/analyze-resume/jobs', {
-      method: 'POST',
-      headers,
-      body,
-      signal: controller.signal,
-    });
-  } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new AnalysisError(
-        'Starting the resume analysis job timed out. Please check your connection and try again.',
-        504
+  // Refresh Firebase ID token once automatically if session token just expired
+  if (response.status === 401 && auth.currentUser) {
+    try {
+      idToken = await requireAuthToken(true);
+      reqInit = buildAnalysisRequestInit(input, idToken, {
+        attemptNumber: options?.attemptNumber,
+        forceRetry: options?.forceRetry,
+      });
+      response = await fetchWithTimeout(
+        endpointUrl,
+        { method: 'POST', headers: reqInit.headers, body: reqInit.body },
+        timeoutMs,
+        'Starting the resume analysis job timed out. Please check your connection and try again.'
       );
+    } catch {
+      // Fall through to 401 error parsing below
     }
-    const msg = err instanceof Error ? err.message : 'Network error';
-    throw new AnalysisError(`Network connection failure: ${msg}`, 503);
-  } finally {
-    clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
-    const errorMessage = await parseApiErrorResponse(
+    const parsedErr = await parseSafeApiError(
       response,
       'Unable to start resume analysis right now. Please try again.'
     );
-    throw new AnalysisError(errorMessage, response.status);
+    throw new AnalysisError(
+      parsedErr.message,
+      parsedErr.statusCode,
+      parsedErr.code,
+      parsedErr.requestId
+    );
   }
 
-  let payload: any;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AnalysisError('Invalid server response format when starting analysis job.', 500);
-  }
+  const payload = await parseSafeJsonSuccess(
+    response,
+    'Invalid server response format when starting analysis job.'
+  );
 
   const job: AnalysisJobState = payload?.data || payload;
   if (!job || !job.jobId) {
@@ -291,60 +365,59 @@ export async function getAnalysisJobStatus(
 ): Promise<AnalysisJobState> {
   const cleanJobId = jobId?.trim();
   if (!cleanJobId) {
-    throw new AnalysisError('Analysis job ID is missing.', 400);
+    throw new AnalysisError('Analysis job ID is missing.', 400, 'INVALID_INPUT');
   }
 
-  const idToken = await requireAuthToken();
+  let idToken = await requireAuthToken();
   const timeoutMs = options?.timeoutMs || 15000;
-  const controller = new AbortController();
-  const onExternalAbort = () => controller.abort();
+  const endpointUrl = buildApiUrl(`/api/analyze-resume/jobs/${encodeURIComponent(cleanJobId)}`);
 
-  if (options?.signal) {
-    if (options.signal.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    options.signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  let response: Response;
-  try {
-    response = await fetch(`/api/analyze-resume/jobs/${encodeURIComponent(cleanJobId)}`, {
+  let response = await fetchWithTimeout(
+    endpointUrl,
+    {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal: controller.signal,
-    });
-  } catch (err: unknown) {
-    if (options?.signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
+      headers: { Authorization: `Bearer ${idToken}` },
+    },
+    timeoutMs,
+    'Status check timed out while contacting the server.',
+    options?.signal
+  );
+
+  if (response.status === 401 && auth.currentUser) {
+    try {
+      idToken = await requireAuthToken(true);
+      response = await fetchWithTimeout(
+        endpointUrl,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${idToken}` },
+        },
+        timeoutMs,
+        'Status check timed out while contacting the server.',
+        options?.signal
+      );
+    } catch {
+      // Fall through to 401 error handling
     }
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new AnalysisError('Status check timed out while contacting the server.', 504);
-    }
-    const msg = err instanceof Error ? err.message : 'Network error';
-    throw new AnalysisError(`Network connection failure: ${msg}`, 503);
-  } finally {
-    clearTimeout(timeoutId);
-    options?.signal?.removeEventListener('abort', onExternalAbort);
   }
 
   if (!response.ok) {
-    const errorMessage = await parseApiErrorResponse(
+    const parsedErr = await parseSafeApiError(
       response,
       'Failed to fetch resume analysis status.'
     );
-    throw new AnalysisError(errorMessage, response.status);
+    throw new AnalysisError(
+      parsedErr.message,
+      parsedErr.statusCode,
+      parsedErr.code,
+      parsedErr.requestId
+    );
   }
 
-  let payload: any;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AnalysisError('Invalid server status response format.', 500);
-  }
+  const payload = await parseSafeJsonSuccess(
+    response,
+    'Invalid server status response format.'
+  );
 
   const job: AnalysisJobState = payload?.data || payload;
   if (!job || !job.jobId) {
@@ -438,10 +511,12 @@ export async function pollAnalysisJob(
     }
 
     if (job.status === 'failed') {
-      throw new AnalysisError(
-        job.error?.message || 'Unable to analyze your resume right now. Please try again.',
-        500
-      );
+      const code = job.error?.code;
+      const friendlyMessage = mapErrorCodeToFriendlyMessage({
+        code,
+        serverMessage: job.error?.message,
+      });
+      throw new AnalysisError(friendlyMessage, 500, code);
     }
 
     await delayWithSignal(pollIntervalMs, options?.signal);

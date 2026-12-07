@@ -11,6 +11,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl, parseSafeApiError } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { Resume } from '../types';
@@ -79,20 +80,8 @@ export function validateResumeFile(file: File): { valid: boolean; error?: string
 }
 
 async function parseResumeApiError(response: Response, fallbackMessage: string): Promise<string> {
-  try {
-    const payload = (await response.json()) as {
-      error?: { message?: string } | string;
-      message?: string;
-    };
-    if (typeof payload?.error === 'object' && typeof payload.error?.message === 'string') {
-      return payload.error.message;
-    }
-    if (typeof payload?.error === 'string') return payload.error;
-    if (typeof payload?.message === 'string') return payload.message;
-  } catch {
-    // Keep fallback error message
-  }
-  return fallbackMessage;
+  const parsed = await parseSafeApiError(response, fallbackMessage);
+  return parsed.message;
 }
 
 /**
@@ -127,7 +116,7 @@ export async function uploadResume(
 
   let response: Response;
   try {
-    response = await fetch('/api/resumes', {
+    response = await fetch(buildApiUrl('/api/resumes'), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${idToken}`,
@@ -442,7 +431,7 @@ export async function retrieveResumeFile(resume: Resume): Promise<File> {
     const timer = setTimeout(() => fetchController.abort(), 10000);
     let response: Response;
     try {
-      response = await fetch(`/api/resumes/${encodeURIComponent(resume.id)}/download`, {
+      response = await fetch(buildApiUrl(`/api/resumes/${encodeURIComponent(resume.id)}/download`), {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -633,7 +622,7 @@ export async function resolveResumeText(resume: Resume): Promise<string> {
   ) {
     try {
       const idToken = await currentUser.getIdToken();
-      const textRes = await fetch(`/api/resumes/${encodeURIComponent(resume.id)}/text`, {
+      const textRes = await fetch(buildApiUrl(`/api/resumes/${encodeURIComponent(resume.id)}/text`), {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -757,7 +746,7 @@ export async function replaceResume(
     formData.append('jobDescription', options.jobDescription.trim());
   }
 
-  const response = await fetch(`/api/resumes/${encodeURIComponent(resumeId)}`, {
+  const response = await fetch(buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}`), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -857,7 +846,7 @@ export async function deleteResume(
       const idToken = await currentUser.getIdToken();
       const forceQuery = options?.forcePermanent ? '?forcePermanent=true' : '';
       const delRes = await fetch(
-        `/api/resumes/${encodeURIComponent(resumeId)}${forceQuery}`,
+        buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}${forceQuery}`),
         {
           method: 'DELETE',
           headers: {

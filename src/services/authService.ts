@@ -1,5 +1,7 @@
 import {
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -19,6 +21,7 @@ import {
   User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, googleProvider, formatAuthError } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { ensureUserProfile, getUserProfile, updateUserProfile, deleteUserData } from './userService';
 import { getUserResumes } from './resumeService';
 import { getActiveLocalUser, clearAllLocalUserData } from '../lib/storage/localStore';
@@ -97,28 +100,210 @@ export async function signInWithEmail(
   return { user, profile };
 }
 
-/**
- * Sign in or Register using real Google OAuth popup with Firebase Authentication.
- * Retrieves UID, displayName, email, photoURL from the Google credential.
- */
-export async function signInWithGoogle(): Promise<{
+export interface GoogleSignInOptions {
+  redirectPath?: string;
+  preferRedirect?: boolean;
+}
+
+export interface GoogleSignInOutcome {
+  redirected: boolean;
+  user: FirebaseUser | null;
+  profile: UserProfileData | null;
+}
+
+export interface GoogleRedirectOutcome {
   user: FirebaseUser;
   profile: UserProfileData;
-}> {
-  // 1. Trigger Google OAuth account picker popup
-  const userCredential = await signInWithPopup(auth, googleProvider);
-  const user = userCredential.user;
+  redirectPath?: string;
+}
 
-  // 2. Synchronize user profile into Firestore without overwriting existing user data
-  const profile = await ensureUserProfile(user.uid, {
+interface PendingGoogleRedirectState {
+  startedAt: number;
+  redirectPath?: string;
+}
+
+const GOOGLE_REDIRECT_PENDING_KEY = 'resumeai_google_redirect_pending';
+const GOOGLE_REDIRECT_PENDING_TTL_MS = 5 * 60 * 1000;
+const GOOGLE_REDIRECT_LOOP_GUARD_MS = 10 * 1000;
+
+let googleSignInInFlight: Promise<GoogleSignInOutcome> | null = null;
+let googleRedirectResultInFlight: Promise<GoogleRedirectOutcome | null> | null = null;
+
+function readPendingGoogleRedirect(): PendingGoogleRedirectState | null {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingGoogleRedirectState;
+    if (!parsed || typeof parsed.startedAt !== 'number') {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+      return null;
+    }
+    if (Date.now() - parsed.startedAt > GOOGLE_REDIRECT_PENDING_TTL_MS) {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingGoogleRedirect(redirectPath?: string): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const payload: PendingGoogleRedirectState = {
+      startedAt: Date.now(),
+      ...(redirectPath ? { redirectPath } : {}),
+    };
+    window.sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
+function clearPendingGoogleRedirect(): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
+/**
+ * Determines whether a Firebase popup error warrants automatic redirect fallback.
+ * Never falls back on deliberate user closure, unauthorized domain, disabled provider,
+ * network failures, or credential conflicts.
+ */
+export function shouldFallbackToGoogleRedirect(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  );
+}
+
+async function syncGoogleUserProfile(user: FirebaseUser): Promise<UserProfileData> {
+  return ensureUserProfile(user.uid, {
     name: user.displayName || 'User',
     displayName: user.displayName || 'User',
     email: user.email || '',
     photoURL: user.photoURL || '',
     provider: 'google.com',
   });
+}
 
-  return { user, profile };
+async function initiateGoogleRedirect(redirectPath?: string): Promise<GoogleSignInOutcome> {
+  const pending = readPendingGoogleRedirect();
+  if (pending && Date.now() - pending.startedAt < GOOGLE_REDIRECT_LOOP_GUARD_MS) {
+    throw new Error('A Google sign-in redirect is already in progress. Please wait or try again.');
+  }
+
+  if (typeof window !== 'undefined' && typeof setPersistence === 'function') {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch (err) {
+      console.warn('[ResumeAI Auth] Pre-redirect persistence note:', err);
+    }
+  }
+
+  writePendingGoogleRedirect(redirectPath);
+  try {
+    await signInWithRedirect(auth, googleProvider);
+    return {
+      redirected: true,
+      user: null,
+      profile: null,
+    };
+  } catch (err) {
+    clearPendingGoogleRedirect();
+    throw err;
+  }
+}
+
+/**
+ * Sign in or Register using Google OAuth via Firebase Authentication.
+ * Initiates `signInWithPopup` synchronously from the user click gesture (no preceding `await`),
+ * prevents duplicate concurrent popup attempts, and automatically falls back to
+ * `signInWithRedirect` when the browser blocks popups or doesn't support popups.
+ */
+export async function signInWithGoogle(
+  options?: GoogleSignInOptions
+): Promise<GoogleSignInOutcome> {
+  if (googleSignInInFlight) {
+    return googleSignInInFlight;
+  }
+
+  const run = async (): Promise<GoogleSignInOutcome> => {
+    if (options?.preferRedirect) {
+      return initiateGoogleRedirect(options.redirectPath);
+    }
+
+    try {
+      // Trigger Google OAuth popup synchronously inside click activation (no awaits before this call)
+      const userCredential = await signInWithPopup(auth, googleProvider);
+      const user = userCredential.user;
+      const profile = await syncGoogleUserProfile(user);
+      return {
+        redirected: false,
+        user,
+        profile,
+      };
+    } catch (err: unknown) {
+      if (shouldFallbackToGoogleRedirect(err)) {
+        return initiateGoogleRedirect(options?.redirectPath);
+      }
+      throw err;
+    }
+  };
+
+  googleSignInInFlight = run().finally(() => {
+    googleSignInInFlight = null;
+  });
+
+  return googleSignInInFlight;
+}
+
+/**
+ * Processes an incoming Firebase OAuth redirect result once on application startup.
+ * Deduplicates concurrent React StrictMode invocations and clears pending redirect state
+ * to prevent infinite redirect loops.
+ */
+export async function completeGoogleRedirectSignIn(): Promise<GoogleRedirectOutcome | null> {
+  if (googleRedirectResultInFlight) {
+    return googleRedirectResultInFlight;
+  }
+
+  const run = async (): Promise<GoogleRedirectOutcome | null> => {
+    if (typeof getRedirectResult !== 'function') {
+      clearPendingGoogleRedirect();
+      return null;
+    }
+
+    const pending = readPendingGoogleRedirect();
+    try {
+      const result = await getRedirectResult(auth);
+      if (!result || !result.user) {
+        return null;
+      }
+
+      const profile = await syncGoogleUserProfile(result.user);
+      return {
+        user: result.user,
+        profile,
+        redirectPath: pending?.redirectPath,
+      };
+    } finally {
+      clearPendingGoogleRedirect();
+    }
+  };
+
+  googleRedirectResultInFlight = run().finally(() => {
+    googleRedirectResultInFlight = null;
+  });
+
+  return googleRedirectResultInFlight;
 }
 
 export function buildPasswordResetActionSettings(options?: {
@@ -640,7 +825,7 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
     // 7. Purge server-side private resume files, session, and cache entries
     if (idToken) {
       try {
-        const serverRes = await fetch('/api/account', {
+        const serverRes = await fetch(buildApiUrl('/api/account'), {
           method: 'DELETE',
           headers: {
             Authorization: `Bearer ${idToken}`,

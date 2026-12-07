@@ -33,6 +33,10 @@ const defaultDeps: ResumeControllerDeps = {
   metadataRepository: resumeMetadataRepository,
 };
 
+function isValidResourceId(id: string): boolean {
+  return /^[a-zA-Z0-9_\-]{1,128}$/.test(id);
+}
+
 function sendError(
   res: Response,
   status: number,
@@ -291,8 +295,8 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
       }
 
       const resumeId = (req.params.resumeId || '').trim();
-      if (!resumeId) {
-        return sendError(res, 400, 'INVALID_RESUME_ID', 'Resume ID is required.', requestId);
+      if (!resumeId || !isValidResourceId(resumeId)) {
+        return sendError(res, 400, 'INVALID_RESUME_ID', 'Valid resume ID is required.', requestId);
       }
 
       try {
@@ -373,8 +377,8 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
       }
 
       const resumeId = (req.params.resumeId || '').trim();
-      if (!resumeId) {
-        return sendError(res, 400, 'INVALID_RESUME_ID', 'Resume ID is required.', requestId);
+      if (!resumeId || !isValidResourceId(resumeId)) {
+        return sendError(res, 400, 'INVALID_RESUME_ID', 'Valid resume ID is required.', requestId);
       }
 
       try {
@@ -449,8 +453,8 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
       }
 
       const resumeId = (req.params.resumeId || '').trim();
-      if (!resumeId) {
-        return sendError(res, 400, 'INVALID_RESUME_ID', 'Resume ID is required.', requestId);
+      if (!resumeId || !isValidResourceId(resumeId)) {
+        return sendError(res, 400, 'INVALID_RESUME_ID', 'Valid resume ID is required.', requestId);
       }
       if (!req.file || !req.file.buffer) {
         return sendError(res, 400, 'MISSING_FILE', 'Please attach a replacement PDF or DOCX file.', requestId);
@@ -591,8 +595,8 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
       const resumeId = (req.params.resumeId || '').trim();
       const forcePermanent = req.query.forcePermanent === 'true';
 
-      if (!resumeId) {
-        return sendError(res, 400, 'INVALID_RESUME_ID', 'Resume ID is required.', requestId);
+      if (!resumeId || !isValidResourceId(resumeId)) {
+        return sendError(res, 400, 'INVALID_RESUME_ID', 'Valid resume ID is required.', requestId);
       }
 
       try {

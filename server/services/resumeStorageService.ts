@@ -1,7 +1,11 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getServerConfig, isUnsafeResumeStorageDir } from '../config/env';
+import {
+  detectServerlessRuntime,
+  getServerConfig,
+  isUnsafeResumeStorageDir,
+} from '../config/env';
 import { SupportedResumeExtension } from '../utils/fileValidation';
 
 export interface StoredResumeObject {
@@ -227,6 +231,18 @@ export class LocalDiskResumeFileStorageProvider implements ResumeFileStorageProv
    * without leaking filesystem paths to callers.
    */
   async checkWritable(): Promise<{ writable: boolean; errorCode?: string }> {
+    const serverless = detectServerlessRuntime();
+    if (
+      !this.customBaseDir &&
+      serverless.isServerless &&
+      process.env.ALLOW_EPHEMERAL_SERVERLESS_STORAGE !== 'true'
+    ) {
+      return {
+        writable: false,
+        errorCode: 'SERVERLESS_STORAGE_UNSUPPORTED',
+      };
+    }
+
     try {
       const baseDir = this.getBaseDir();
       await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });

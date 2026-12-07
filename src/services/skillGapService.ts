@@ -13,6 +13,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { stripUndefinedDeep } from '../lib/firebase/sanitize';
@@ -74,7 +75,7 @@ export async function generateSkillGapAnalysis(
   }
 
   try {
-    const response = await fetch('/api/skill-gap', {
+    const response = await fetch(buildApiUrl('/api/skill-gap'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

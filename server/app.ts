@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
+  detectServerlessRuntime,
   getServerConfig,
   validateHttpSecurityConfig,
   validateStorageConfig,
@@ -39,7 +39,7 @@ app.use(corsMiddleware);
 app.use(express.json({ limit: '2mb' }));
 app.use(createApiRouter());
 
-if (!cfg.isTest) {
+if (!cfg.isTest && !detectServerlessRuntime().isServerless) {
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     rateLimitRepository.cleanupExpired(now);
@@ -87,6 +87,7 @@ export async function startServer() {
   }
 
   if (!runtimeCfg.isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

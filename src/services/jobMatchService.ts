@@ -12,6 +12,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { JobMatchInput, JobMatchResult } from '../types';
@@ -55,7 +56,7 @@ export async function matchJobWithGemini(input: JobMatchInput): Promise<JobMatch
     throw new JobMatchError('Job description is too long. Please shorten it and try again.', 400);
   }
 
-  const response = await fetch('/api/job-match', {
+  const response = await fetch(buildApiUrl('/api/job-match'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

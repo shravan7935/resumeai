@@ -58,17 +58,26 @@ export function formatAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Network connection failed. Please check your connection and try again.';
     case 'auth/popup-blocked':
-      return 'The sign-in popup was blocked by your browser. Please allow popups and try again.';
+      return 'Your browser blocked the Google sign-in popup. Please allow popups for this site or try again to continue with redirect sign-in.';
     case 'auth/cancelled-popup-request':
-      return 'Google sign-in was cancelled.';
+      return 'A newer sign-in request replaced the previous popup. Please try again.';
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in was cancelled.';
+      return 'The Google sign-in window was closed before completing authentication. Please try again.';
     case 'auth/account-exists-with-different-credential':
-      return 'An account already exists with this email using a different sign-in method.';
+      return 'An account already exists with this email using a different sign-in method. Sign in with that method first, then connect Google in Settings.';
     case 'auth/operation-not-allowed':
-      return 'This sign-in method is not enabled in the Firebase Console. Please enable Email/Password or Google under Authentication > Sign-in method.';
-    case 'auth/unauthorized-domain':
-      return 'This domain (localhost) is not in the Firebase authorized domains list. Please add "localhost" under Firebase Console > Authentication > Settings > Authorized domains.';
+      return 'Google Sign-In is not enabled for this project. Enable Email/Password or Google under Firebase Console > Authentication > Sign-in method.';
+    case 'auth/unauthorized-domain': {
+      const hostname =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : 'this domain';
+      return `This domain (${hostname}) is not authorized in Firebase Authentication settings. Add "${hostname}" under Authorized domains in the Firebase Console.`;
+    }
+    case 'auth/web-storage-unsupported':
+      return 'Browser storage is unavailable or blocked by privacy settings. Enable cookies and site storage for this site and try again.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Popup sign-in is not supported in this browser environment.';
     case 'auth/api-key-not-valid':
     case 'auth/invalid-api-key':
       return 'Invalid Firebase API key. Please check your configuration.';

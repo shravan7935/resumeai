@@ -1,4 +1,5 @@
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { Analysis } from '../types';
 import { normalizeReportData, sanitizeFilename } from '../utils/reportFormatter';
 import {
@@ -71,7 +72,7 @@ export async function exportAnalysisReport(
   }
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await fetch(buildApiUrl(endpoint), {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${idToken}`,

@@ -9,6 +9,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
@@ -326,7 +327,7 @@ export async function rewriteBullet(
     throw new RecommendationError('Experience level is required.', 400);
   }
 
-  const response = await fetch('/api/rewrite-bullet', {
+  const response = await fetch(buildApiUrl('/api/rewrite-bullet'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

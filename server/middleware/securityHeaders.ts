@@ -340,9 +340,14 @@ export function corsMiddleware(
 
   if (allowedSet.has(validatedOrigin)) {
     res.setHeader('Access-Control-Allow-Origin', validatedOrigin);
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-Id');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, X-Request-Id, X-Diagnostics-Token'
+    );
     res.setHeader('Access-Control-Max-Age', '600');
+    res.setHeader('Vary', 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
 
     if (req.method === 'OPTIONS') {
       return res.status(204).end();

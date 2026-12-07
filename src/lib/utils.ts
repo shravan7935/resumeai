@@ -62,3 +62,39 @@ export function formatDate(dateVal?: unknown): string {
     return 'Recently';
   }
 }
+
+/**
+ * Validates and normalizes an external HTTP/HTTPS URL, blocking javascript:, data:, and file: XSS vectors.
+ */
+export function sanitizeExternalUrl(raw?: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Restricts router redirect targets to safe internal app paths, preventing open redirects (//evil.com, https://...).
+ */
+export function getSafeInternalRedirect(candidate?: unknown, fallback = '/dashboard'): string {
+  if (typeof candidate !== 'string') return fallback;
+  const trimmed = candidate.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.includes('://')
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}

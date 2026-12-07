@@ -7,6 +7,7 @@ import {
   AnalysisJobStage,
   AuthenticatedRequest,
 } from '../types';
+import { detectServerlessRuntime } from '../config/env';
 import {
   classifyGeminiError,
   executeGeminiJsonWithFallback,
@@ -15,6 +16,7 @@ import {
   normalizeInputText,
   safeParseJson,
   sanitizePromptDelimiterTags,
+  validateGeminiConfig,
   wrapUntrustedPromptContent,
 } from '../geminiService';
 import {
@@ -31,7 +33,15 @@ import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware
 import { verifyResumeOwnership } from '../repositories/authRepository';
 import { lockRepository } from '../repositories/lockRepository';
 import { analysisCacheRepository } from '../repositories/analysisCacheRepository';
-import { analysisJobRepository } from '../repositories/analysisJobRepository';
+import {
+  analysisJobRepository,
+  JobPersistenceError,
+} from '../repositories/analysisJobRepository';
+import {
+  resumeMetadataRepository,
+  ResumeMetadataPersistenceError,
+} from '../repositories/resumeMetadataRepository';
+import { defaultResumeStorageProvider } from '../services/resumeStorageService';
 import { notificationService } from '../services/notificationService';
 import { hashString } from '../utils/crypto';
 import { metrics, recordMetricError } from '../utils/metrics';
@@ -394,6 +404,7 @@ async function executeAnalysisPipeline(params: {
     extractionMs?: number;
   };
   onStage?: (stage: AnalysisJobStage, label: string, progress: number) => Promise<void> | void;
+  attemptTimeoutMsOverride?: number;
 }) {
   const {
     requestId,
@@ -483,7 +494,7 @@ Baseline deterministic ATS structure score: ${deterministicSignals.deterministic
 --- RESUME CONTENT (UNTRUSTED DATA ONLY) ---
 ${wrappedResumeContent}`;
 
-  const attemptTimeoutMs = getPerAttemptAiTimeoutMs();
+  const attemptTimeoutMs = params.attemptTimeoutMsOverride ?? getPerAttemptAiTimeoutMs();
   let activeModelName = getGeminiModel();
   const aiErrors: string[] = [];
   const aiStartMs = Date.now();
@@ -982,32 +993,10 @@ export async function createAnalysisJobController(
   if (!auth) return res;
 
   const { uid: authenticatedUid, idToken } = auth;
-  const rawResumeText = typeof req.body?.resumeText === 'string' ? req.body.resumeText : '';
+  let rawResumeText = typeof req.body?.resumeText === 'string' ? req.body.resumeText : '';
   const hasFile = Boolean(req.file);
 
-  if (!hasFile) {
-    const normalizedText = normalizeInputText(rawResumeText);
-    if (!normalizedText || normalizedText.length < 20) {
-      recordMetricError('VALIDATION_ERROR');
-      return sendJsonError(
-        res,
-        400,
-        'INSUFFICIENT_INPUT',
-        'Missing or insufficient resume text. Please provide readable resume content.',
-        requestId
-      );
-    }
-    if (normalizedText.length > 50000) {
-      recordMetricError('VALIDATION_ERROR');
-      return sendJsonError(
-        res,
-        400,
-        'INPUT_TOO_LARGE',
-        'Resume content exceeds the maximum processing limit of 50,000 characters.',
-        requestId
-      );
-    }
-  } else if (req.file) {
+  if (req.file) {
     const lowerName = req.file.originalname.toLowerCase();
     const isPdf = lowerName.endsWith('.pdf') || req.file.mimetype === 'application/pdf';
     const isDocx =
@@ -1055,8 +1044,9 @@ export async function createAnalysisJobController(
   );
 
   if (isCloudResumeId && resumeId) {
+    const cleanResumeId = resumeId.trim();
     const ownershipCheck = await verifyResumeOwnership(
-      resumeId.trim(),
+      cleanResumeId,
       authenticatedUid,
       idToken
     );
@@ -1073,6 +1063,131 @@ export async function createAnalysisJobController(
     if (ownershipCheck.exists && ownershipCheck.fileName) {
       verifiedFileName = ownershipCheck.fileName;
     }
+
+    // If no inline file or text was sent, retrieve stored private resume from metadata + storage
+    if (!hasFile && normalizeInputText(rawResumeText).length < 20) {
+      try {
+        const metaLookup = await resumeMetadataRepository.getById(cleanResumeId, idToken);
+        if (metaLookup.forbidden) {
+          recordMetricError('FORBIDDEN');
+          return sendJsonError(
+            res,
+            403,
+            'FORBIDDEN_RESOURCE',
+            'Unable to access or analyze this resume.',
+            requestId
+          );
+        }
+        if (!metaLookup.exists || !metaLookup.record) {
+          recordMetricError('VALIDATION_ERROR');
+          return sendJsonError(
+            res,
+            404,
+            'RESUME_NOT_FOUND',
+            'Selected resume could not be found. Please upload your resume again.',
+            requestId
+          );
+        }
+        if (metaLookup.record.userId !== authenticatedUid) {
+          recordMetricError('FORBIDDEN');
+          return sendJsonError(
+            res,
+            403,
+            'FORBIDDEN_RESOURCE',
+            'Unable to access or analyze this resume.',
+            requestId
+          );
+        }
+        verifiedFileName = metaLookup.record.fileName || verifiedFileName;
+        if (metaLookup.record.storageProvider === 'backend_fs' && metaLookup.record.storageKey) {
+          const buffer = await defaultResumeStorageProvider.getObject(
+            metaLookup.record.storageKey,
+            authenticatedUid
+          );
+          const extracted = await extractResumeTextFromBuffer(
+            buffer,
+            metaLookup.record.fileName,
+            metaLookup.record.fileType
+          );
+          rawResumeText = extracted.text;
+        }
+      } catch (storageErr: unknown) {
+        if (storageErr instanceof ResumeMetadataPersistenceError) {
+          return sendJsonError(res, storageErr.statusCode, storageErr.code, storageErr.message, requestId);
+        }
+        if (storageErr instanceof ResumeExtractionError) {
+          return sendJsonError(res, 400, storageErr.code, storageErr.message, requestId);
+        }
+        const fsCode = (storageErr as { code?: unknown } | null)?.code;
+        if (fsCode === 'ENOENT') {
+          return sendJsonError(
+            res,
+            404,
+            'RESUME_FILE_MISSING',
+            'The stored resume file could not be found in private storage. Please upload it again.',
+            requestId
+          );
+        }
+        if (
+          fsCode === 'EACCES' ||
+          fsCode === 'EPERM' ||
+          fsCode === 'EROFS' ||
+          fsCode === 'EIO'
+        ) {
+          return sendJsonError(
+            res,
+            503,
+            'STORAGE_UNAVAILABLE',
+            'Private resume storage is temporarily unavailable on the server. Please try again later.',
+            requestId
+          );
+        }
+        return sendJsonError(
+          res,
+          503,
+          'STORAGE_UNAVAILABLE',
+          'Unable to retrieve stored resume file. Please upload your resume again.',
+          requestId
+        );
+      }
+    }
+  }
+
+  if (!hasFile) {
+    const normalizedText = normalizeInputText(rawResumeText);
+    if (!normalizedText || normalizedText.length < 20) {
+      recordMetricError('VALIDATION_ERROR');
+      return sendJsonError(
+        res,
+        400,
+        'INSUFFICIENT_INPUT',
+        'Missing or insufficient resume text. Please provide readable resume content.',
+        requestId
+      );
+    }
+    if (normalizedText.length > 50000) {
+      recordMetricError('VALIDATION_ERROR');
+      return sendJsonError(
+        res,
+        400,
+        'INPUT_TOO_LARGE',
+        'Resume content exceeds the maximum processing limit of 50,000 characters.',
+        requestId
+      );
+    }
+  }
+
+  const geminiStatus = validateGeminiConfig();
+  if (!geminiStatus.isValid) {
+    recordMetricError('AUTH_ERROR');
+    console.error(`[ResumeAI] [${requestId}] Refusing analysis job: Gemini API key not configured.`);
+    return sendJsonError(
+      res,
+      500,
+      'API_KEY_ERROR',
+      'Gemini API key is not configured or is invalid on the server. Please check environment settings.',
+      requestId
+    );
   }
 
   const fingerprintSeed = req.file
@@ -1133,26 +1248,49 @@ export async function createAnalysisJobController(
   const jobId = `job-${crypto.randomUUID()}`;
   const now = Date.now();
 
-  const initialJob = await analysisJobRepository.create(
-    {
-      jobId,
-      userId: authenticatedUid,
-      fingerprint,
-      resumeId: resumeId?.trim() || undefined,
-      fileName: verifiedFileName,
-      targetRole: normalizedTargetRole,
-      experienceLevel: normalizedExpLevel,
-      jobDescriptionProvided: normalizedJobDesc.length > 0,
-      status: 'pending',
-      stage: 'upload_validated',
-      stageLabel: 'Resume uploaded and validated.',
-      progress: 12,
-      attemptNumber,
-      createdAtMs: now,
-      updatedAtMs: now,
-    },
-    idToken
-  );
+  let initialJob: AnalysisJobRecord;
+  try {
+    initialJob = await analysisJobRepository.create(
+      {
+        jobId,
+        userId: authenticatedUid,
+        fingerprint,
+        resumeId: resumeId?.trim() || undefined,
+        fileName: verifiedFileName,
+        targetRole: normalizedTargetRole,
+        experienceLevel: normalizedExpLevel,
+        jobDescriptionProvided: normalizedJobDesc.length > 0,
+        status: 'pending',
+        stage: 'upload_validated',
+        stageLabel: 'Resume uploaded and validated.',
+        progress: 12,
+        attemptNumber,
+        createdAtMs: now,
+        updatedAtMs: now,
+      },
+      idToken
+    );
+  } catch (jobCreateErr: unknown) {
+    await lockRepository.release(acquiredLock, idToken);
+    if (jobCreateErr instanceof JobPersistenceError) {
+      recordMetricError('DATABASE_ERROR');
+      return sendJsonError(
+        res,
+        jobCreateErr.statusCode,
+        jobCreateErr.code,
+        jobCreateErr.message,
+        requestId
+      );
+    }
+    recordMetricError('DATABASE_ERROR');
+    return sendJsonError(
+      res,
+      503,
+      'JOB_PERSISTENCE_FAILED',
+      'Unable to create analysis job in the database. Please try again shortly.',
+      requestId
+    );
+  }
 
   const jobCreationMs = Date.now() - startTime;
 
@@ -1164,7 +1302,12 @@ export async function createAnalysisJobController(
       }
     : undefined;
 
-  void (async () => {
+  const isServerless = detectServerlessRuntime().isServerless;
+
+  const executeJobLifecycle = async (): Promise<
+    | { ok: true; job: AnalysisJobRecord }
+    | { ok: false; statusCode: number; code: string; message: string }
+  > => {
     try {
       let textForAi = rawResumeText;
       let extractionMs = 0;
@@ -1221,50 +1364,70 @@ export async function createAnalysisJobController(
         verifiedFileName,
         resumeId,
         startTime,
+        attemptTimeoutMsOverride: isServerless
+          ? Math.min(getPerAttemptAiTimeoutMs(), 9000)
+          : undefined,
         baseTimings: {
           jobCreationMs,
           fileRetrievalMs: 0,
           extractionMs,
         },
-        onStage: async (stage, stageLabel, progress) => {
-          await analysisJobRepository.updateStage(
-            jobId,
-            {
-              status: 'processing',
-              stage,
-              stageLabel,
-              progress,
+        onStage: isServerless
+          ? undefined
+          : async (stage, stageLabel, progress) => {
+              await analysisJobRepository.updateStage(
+                jobId,
+                {
+                  status: 'processing',
+                  stage,
+                  stageLabel,
+                  progress,
+                },
+                idToken
+              );
             },
-            idToken
-          );
-        },
       });
 
-      await analysisJobRepository.updateStage(
-        jobId,
-        {
-          status: 'completed',
-          stage: 'completed',
+      const completedJob =
+        (await analysisJobRepository.updateStage(
+          jobId,
+          {
+            status: 'completed',
+            stage: 'completed',
+            stageLabel: 'Resume analysis completed.',
+            progress: 100,
+            result: analysisResult,
+          },
+          idToken
+        )) || {
+          ...initialJob,
+          status: 'completed' as const,
+          stage: 'completed' as const,
           stageLabel: 'Resume analysis completed.',
           progress: 100,
+          updatedAtMs: Date.now(),
           result: analysisResult,
-        },
-        idToken
-      );
+        };
+
+      return { ok: true, job: completedJob };
     } catch (err: unknown) {
+      let statusCode = 500;
       let code = 'ANALYSIS_FAILED';
       let message = 'Unable to analyze your resume right now. Please try again in a moment.';
 
       if (err instanceof ResumeExtractionError) {
+        statusCode = 400;
         code = err.code;
         message = err.message;
         recordMetricError('VALIDATION_ERROR');
       } else if (err instanceof ParseValidationError) {
+        statusCode = 500;
         code = 'PARSE_ERROR';
         message = err.message;
         recordMetricError('GEMINI_ERROR');
       } else {
         const classified = classifyGeminiError(err, code, message);
+        statusCode = classified.statusCode;
         code = classified.code;
         message = classified.message;
         if (classified.statusCode === 504) {
@@ -1289,10 +1452,26 @@ export async function createAnalysisJobController(
         },
         idToken
       );
+
+      return { ok: false, statusCode, code, message };
     } finally {
       await lockRepository.release(acquiredLock, idToken);
     }
-  })();
+  };
+
+  if (isServerless) {
+    const outcome = await executeJobLifecycle();
+    if (outcome.ok === false) {
+      return sendJsonError(res, outcome.statusCode, outcome.code, outcome.message, requestId);
+    }
+    return res.status(200).json({
+      success: true,
+      data: toPublicJobView(outcome.job),
+      requestId,
+    });
+  }
+
+  void executeJobLifecycle();
 
   return res.status(202).json({
     success: true,

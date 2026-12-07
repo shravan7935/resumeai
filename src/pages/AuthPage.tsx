@@ -12,6 +12,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { formatAuthError } from '../services/authService';
+import { getSafeInternalRedirect } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../hooks/useToast';
@@ -26,7 +27,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const { isAuthenticated, loading: authLoading, signUp, signIn, signInWithGoogle } = useAuth();
+  const {
+    isAuthenticated,
+    loading: authLoading,
+    signUp,
+    signIn,
+    signInWithGoogle,
+    redirectAuthStatus,
+    redirectAuthError,
+    redirectTargetPath,
+    clearRedirectAuthError,
+  } = useAuth();
 
   const isSignupRoute = initialMode === 'signup' || location.pathname === '/signup';
   const [isSignUp, setIsSignUp] = useState(isSignupRoute);
@@ -39,7 +50,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
   const [rememberMe, setRememberMe] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
+
+  const redirectingActive = isRedirecting || redirectAuthStatus === 'redirecting';
+  const googleBusy = isGoogleLoading || redirectingActive;
+  const authInProgress = isLoading || googleBusy || isTransitioning;
 
   // Keep tab state synchronized if route changes
   useEffect(() => {
@@ -52,13 +68,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
     }
   }, [initialMode, location.pathname]);
 
+  // Surface any redirect authentication error once without duplicate notifications
+  useEffect(() => {
+    if (redirectAuthError) {
+      clearRedirectAuthError?.();
+      toast.error('Google Sign In', redirectAuthError);
+    }
+  }, [redirectAuthError, clearRedirectAuthError, toast]);
+
   // If already authenticated (and not mid-animated submit), redirect cleanly
   useEffect(() => {
-    if (!authLoading && isAuthenticated && !isLoading && !isGoogleLoading && !isTransitioning) {
-      const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
+    if (!authLoading && isAuthenticated && !authInProgress) {
+      const from = getSafeInternalRedirect(
+        redirectTargetPath || (location.state as { from?: { pathname: unknown } })?.from?.pathname
+      );
       navigate(from, { replace: true });
     }
-  }, [isAuthenticated, authLoading, isLoading, isGoogleLoading, isTransitioning, navigate, location]);
+  }, [isAuthenticated, authLoading, authInProgress, redirectTargetPath, navigate, location]);
 
   const isValidEmail = (val: string): boolean => {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
@@ -73,7 +99,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (isLoading || isGoogleLoading || isTransitioning) return;
+    if (authInProgress) return;
 
     if (isSignUp && !name.trim()) {
       toast.warning('Name Required', 'Please enter your full name.');
@@ -120,7 +146,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
         await signIn(email, password, rememberMe);
         toast.success('Welcome Back!', 'Signed in to your ResumeAI dashboard.');
       }
-      const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
+      const from = getSafeInternalRedirect(
+        (location.state as { from?: { pathname: unknown } })?.from?.pathname
+      );
       await completeWithTransition(from);
     } catch (err: unknown) {
       setIsTransitioning(false);
@@ -134,19 +162,38 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
   };
 
   const handleGoogleAuth = async () => {
-    if (isLoading || isGoogleLoading || isTransitioning) return;
+    if (authInProgress) return;
+
+    const from = getSafeInternalRedirect(
+      (location.state as { from?: { pathname: unknown } })?.from?.pathname
+    );
 
     setIsGoogleLoading(true);
+    let didRedirect = false;
+
     try {
-      await signInWithGoogle();
+      // Initiate Google Sign-In directly from user click gesture (no preceding awaits)
+      const outcome = await signInWithGoogle(from);
+      if (outcome && outcome.redirected) {
+        didRedirect = true;
+        setIsRedirecting(true);
+        toast.info(
+          'Redirecting to Google',
+          'Popups were blocked by your browser. Continuing with Google redirect sign-in...'
+        );
+        return;
+      }
+
       toast.success('Google Authentication', 'Signed in successfully with Google.');
-      const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
       await completeWithTransition(from);
     } catch (err: unknown) {
       setIsTransitioning(false);
+      setIsRedirecting(false);
       toast.error('Google Sign In', formatAuthError(err));
     } finally {
-      setIsGoogleLoading(false);
+      if (!didRedirect) {
+        setIsGoogleLoading(false);
+      }
     }
   };
 
@@ -410,7 +457,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
                     <button
                       type="button"
                       onClick={handleForgotPassword}
-                      disabled={isLoading || isGoogleLoading}
+                      disabled={authInProgress}
                       className="font-semibold text-sky-600 hover:underline cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       Forgot password?
@@ -423,7 +470,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
                   <button
                     id="auth-submit-btn"
                     type="submit"
-                    disabled={isLoading || isGoogleLoading}
+                    disabled={authInProgress}
                     className="w-full py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white dark:bg-neutral-100 dark:hover:bg-white dark:text-neutral-950 font-semibold rounded-lg text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
                   >
                     {isLoading ? (
@@ -455,13 +502,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
                 id="google-signin-btn"
                 type="button"
                 onClick={handleGoogleAuth}
-                disabled={isLoading || isGoogleLoading}
+                disabled={authInProgress}
                 className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-semibold rounded-lg text-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer hover:border-slate-300 disabled:opacity-70 disabled:cursor-not-allowed"
               >
-                {isGoogleLoading ? (
+                {googleBusy ? (
                   <>
                     <div className="w-4 h-4 border-2 border-slate-300 border-t-sky-600 rounded-full animate-spin" />
-                    <span>Connecting to Google...</span>
+                    <span>
+                      {redirectingActive ? 'Redirecting to Google...' : 'Connecting to Google...'}
+                    </span>
                   </>
                 ) : (
                   <>

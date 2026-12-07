@@ -43,6 +43,8 @@ export const PublicLayout: React.FC = () => {
       if (element && typeof element.scrollIntoView === 'function') {
         element.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
+    } else if (!targetHref.includes('#') && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
     }
   };
 

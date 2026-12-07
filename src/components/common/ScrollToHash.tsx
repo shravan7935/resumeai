@@ -5,7 +5,17 @@ export const ScrollToHash: React.FC = () => {
   const { pathname, hash } = useLocation();
 
   useEffect(() => {
-    if (!hash) return;
+    if (!hash) {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo(0, 0);
+      }
+      if (typeof document !== 'undefined') {
+        document.documentElement.scrollTop = 0;
+        document.body.scrollTop = 0;
+      }
+      return;
+    }
+
     const targetId = hash.slice(1);
     if (!targetId) return;
 
@@ -20,7 +30,7 @@ export const ScrollToHash: React.FC = () => {
         }
         return;
       }
-      if (attempts < 5) {
+      if (attempts < 12) {
         attempts += 1;
         timerId = setTimeout(tryScroll, 50);
       }

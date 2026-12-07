@@ -13,6 +13,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import {
@@ -69,7 +70,7 @@ export async function generateCoverLetterWithGemini(
     throw new CoverLetterError('Resume text is required to generate a tailored cover letter.', 400);
   }
 
-  const response = await fetch('/api/cover-letter', {
+  const response = await fetch(buildApiUrl('/api/cover-letter'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -400,7 +401,7 @@ export async function exportCoverLetterPdf(data: {
     throw new CoverLetterError('Authentication token expired. Please sign in again.', 401);
   }
 
-  const response = await fetch('/api/cover-letter/export/pdf', {
+  const response = await fetch(buildApiUrl('/api/cover-letter/export/pdf'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

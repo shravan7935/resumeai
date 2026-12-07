@@ -1,3 +1,4 @@
+import { getServerConfig } from '../config/env';
 import { AnalysisJobRecord, AnalysisJobStage, AnalysisJobStatus } from '../types';
 import { DurableJsonStore } from './persistentStore';
 import {
@@ -68,6 +69,18 @@ function normalizeAnalysisJobDoc(
   };
 }
 
+export class JobPersistenceError extends Error {
+  readonly code: string;
+  readonly statusCode: number;
+
+  constructor(message: string, code = 'JOB_PERSISTENCE_FAILED', statusCode = 503) {
+    super(message);
+    this.name = 'JobPersistenceError';
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
 export class AnalysisJobRepository {
   private readonly store: DurableJsonStore<AnalysisJobRecord>;
 
@@ -75,10 +88,10 @@ export class AnalysisJobRepository {
     this.store = new DurableJsonStore<AnalysisJobRecord>('analysis-jobs.json', options);
   }
 
-  private async persistRemote(job: AnalysisJobRecord, idToken?: string): Promise<void> {
-    if (!shouldUseRemoteFirestore(idToken)) return;
+  private async persistRemote(job: AnalysisJobRecord, idToken?: string): Promise<boolean> {
+    if (!shouldUseRemoteFirestore(idToken)) return false;
     const authToken = await resolveAuthToken(idToken, { preferServiceAccount: true });
-    if (!authToken) return;
+    if (!authToken) return false;
 
     const payload: Record<string, any> = {
       jobId: job.jobId,
@@ -104,7 +117,8 @@ export class AnalysisJobRepository {
     };
 
     const write = buildFirestoreWrite(COLLECTION, job.jobId, payload);
-    await commitFirestoreWrites([write], authToken).catch(() => {});
+    const commitRes = await commitFirestoreWrites([write], authToken);
+    return commitRes.ok;
   }
 
   async create(job: Omit<AnalysisJobRecord, 'expiresAtMs'>, idToken?: string): Promise<AnalysisJobRecord> {
@@ -113,7 +127,32 @@ export class AnalysisJobRepository {
       expiresAtMs: job.createdAtMs + DEFAULT_JOB_TTL_MS,
     };
     this.store.set(fullJob.jobId, fullJob);
-    await this.persistRemote(fullJob, idToken);
+
+    const cfg = getServerConfig();
+    try {
+      const remoteOk = await this.persistRemote(fullJob, idToken);
+      if (cfg.persistentStateMode === 'firestore' && !remoteOk) {
+        this.store.delete(fullJob.jobId);
+        throw new JobPersistenceError(
+          'Unable to create analysis job in Firestore. Check Firebase service-account configuration and database rules.',
+          'JOB_PERSISTENCE_FAILED',
+          503
+        );
+      }
+    } catch (err) {
+      if (err instanceof JobPersistenceError) {
+        throw err;
+      }
+      if (cfg.persistentStateMode === 'firestore') {
+        this.store.delete(fullJob.jobId);
+        throw new JobPersistenceError(
+          'Unable to create analysis job in Firestore due to a database connection error.',
+          'JOB_PERSISTENCE_FAILED',
+          503
+        );
+      }
+    }
+
     return fullJob;
   }
 

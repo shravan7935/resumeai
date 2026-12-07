@@ -13,6 +13,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from '../lib/firebase/auth';
+import { buildApiUrl } from '../lib/api/client';
 import { db } from '../lib/firebase/firestore';
 import { logFirestoreDiagnostic, withErrorCause } from '../lib/firebase/errors';
 import { stripUndefinedDeep } from '../lib/firebase/sanitize';
@@ -390,7 +391,7 @@ export async function updateJobApplication(
         void (currentUser as any)
           .getIdToken()
           .then((token: string) =>
-            fetch('/api/notifications/events', {
+            fetch(buildApiUrl('/api/notifications/events'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -600,7 +601,9 @@ export function exportApplicationsCSV(applications: JobApplication[]): string {
 
   const escapeCSV = (val?: string) => {
     if (!val) return '""';
-    const clean = val.replace(/"/g, '""');
+    // Neutralize CSV/spreadsheet formula injection (=, +, -, @, tab, CR)
+    const formulaSafe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+    const clean = formulaSafe.replace(/"/g, '""');
     return `"${clean}"`;
   };
 

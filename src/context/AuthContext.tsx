@@ -2,12 +2,14 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useMe
 import {
   auth,
   onAuthStateChanged,
+  formatAuthError,
   FirebaseUser,
 } from '../lib/firebase/auth';
 import {
   signUpWithEmail,
   signInWithEmail,
   signInWithGoogle as authSignInWithGoogle,
+  completeGoogleRedirectSignIn,
   signOutUser,
   getUserAuthProviders,
   changeUserPassword as authChangePassword,
@@ -32,8 +34,12 @@ export interface AuthContextType {
   authProviders: UserAuthProvidersInfo;
   signUp: (name: string, email: string, pass: string) => Promise<void>;
   signIn: (email: string, pass: string, rememberMe?: boolean) => Promise<void>;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (redirectPath?: string) => Promise<{ redirected: boolean } | void>;
   signOut: () => Promise<void>;
+  redirectAuthStatus?: 'idle' | 'redirecting' | 'completing';
+  redirectAuthError?: string | null;
+  redirectTargetPath?: string | null;
+  clearRedirectAuthError?: () => void;
   linkGoogle: () => Promise<void>;
   linkPassword: (password: string) => Promise<void>;
   unlinkProvider: (providerId: 'google.com' | 'password') => Promise<void>;
@@ -54,10 +60,57 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [redirectAuthStatus, setRedirectAuthStatus] = useState<'idle' | 'redirecting' | 'completing'>('idle');
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
+  const [redirectTargetPath, setRedirectTargetPath] = useState<string | null>(null);
 
-  // Subscribe to Firebase Auth state changes
+  const clearRedirectAuthError = useCallback(() => {
+    setRedirectAuthError(null);
+  }, []);
+
+  // Subscribe to Firebase Auth state changes and process any pending Google OAuth redirect result
   useEffect(() => {
     let isMounted = true;
+    let authInitialized = false;
+    let redirectChecked = false;
+    let redirectCompletedProfileUid: string | null = null;
+
+    const finalizeInitialization = () => {
+      if (isMounted && authInitialized && redirectChecked) {
+        setLoading(false);
+      }
+    };
+
+    const processStartupRedirect = async () => {
+      setRedirectAuthStatus('completing');
+      try {
+        // Also warms up Firebase BrowserPopupRedirectResolver before user clicks Google Sign-In
+        const outcome = await completeGoogleRedirectSignIn();
+        if (!isMounted) return;
+        if (outcome) {
+          redirectCompletedProfileUid = outcome.user.uid;
+          setCurrentUser(outcome.user);
+          setUserProfile(outcome.profile);
+          if (outcome.redirectPath) {
+            setRedirectTargetPath(outcome.redirectPath);
+          }
+          setRedirectAuthError(null);
+        }
+      } catch (err) {
+        console.error('Failed to complete Google redirect sign-in:', err);
+        if (isMounted) {
+          setRedirectAuthError(formatAuthError(err));
+        }
+      } finally {
+        redirectChecked = true;
+        if (isMounted) {
+          setRedirectAuthStatus('idle');
+          finalizeInitialization();
+        }
+      }
+    };
+
+    void processStartupRedirect();
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!isMounted) return;
@@ -65,23 +118,25 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setCurrentUser(user);
 
       if (user) {
-        try {
-          // Synchronize profile: ensure document exists and get canonical data
-          const providerId = user.providerData?.[0]?.providerId || 'password';
-          const profile = await ensureUserProfile(user.uid, {
-            displayName: user.displayName || 'User',
-            name: user.displayName || 'User',
-            email: user.email || '',
-            photoURL: user.photoURL || '',
-            provider: providerId,
-          });
-          if (isMounted) {
-            setUserProfile(profile);
-          }
-        } catch (err) {
-          console.error('Failed to synchronize user profile:', err);
-          if (isMounted) {
-            setUserProfile(null);
+        if (redirectCompletedProfileUid !== user.uid) {
+          try {
+            // Synchronize profile: ensure document exists and get canonical data
+            const providerId = user.providerData?.[0]?.providerId || 'password';
+            const profile = await ensureUserProfile(user.uid, {
+              displayName: user.displayName || 'User',
+              name: user.displayName || 'User',
+              email: user.email || '',
+              photoURL: user.photoURL || '',
+              provider: providerId,
+            });
+            if (isMounted) {
+              setUserProfile(profile);
+            }
+          } catch (err) {
+            console.error('Failed to synchronize user profile:', err);
+            if (isMounted) {
+              setUserProfile(null);
+            }
           }
         }
       } else {
@@ -90,9 +145,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       }
 
-      if (isMounted) {
-        setLoading(false);
-      }
+      authInitialized = true;
+      finalizeInitialization();
     });
 
     return () => {
@@ -124,10 +178,19 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUserProfile(profile);
   }, []);
 
-  const signInWithGoogleHandler = useCallback(async () => {
-    const { user, profile } = await authSignInWithGoogle();
-    setCurrentUser(user);
-    setUserProfile(profile);
+  const signInWithGoogleHandler = useCallback(async (redirectPath?: string) => {
+    setRedirectAuthError(null);
+    const outcome = await authSignInWithGoogle({ redirectPath });
+    if (outcome.redirected) {
+      setRedirectAuthStatus('redirecting');
+      return { redirected: true };
+    }
+    if (outcome.user) {
+      setCurrentUser(outcome.user);
+      setUserProfile(outcome.profile);
+    }
+    setRedirectAuthStatus('idle');
+    return { redirected: false };
   }, []);
 
   const signOutHandler = useCallback(async () => {
@@ -139,6 +202,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     setCurrentUser(null);
     setUserProfile(null);
+    setRedirectTargetPath(null);
+    setRedirectAuthError(null);
   }, []);
 
   const updateProfileData = useCallback(
@@ -215,6 +280,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       signIn,
       signInWithGoogle: signInWithGoogleHandler,
       signOut: signOutHandler,
+      redirectAuthStatus,
+      redirectAuthError,
+      redirectTargetPath,
+      clearRedirectAuthError,
       linkGoogle,
       linkPassword,
       unlinkProvider,
@@ -234,6 +303,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       signIn,
       signInWithGoogleHandler,
       signOutHandler,
+      redirectAuthStatus,
+      redirectAuthError,
+      redirectTargetPath,
+      clearRedirectAuthError,
       linkGoogle,
       linkPassword,
       unlinkProvider,
