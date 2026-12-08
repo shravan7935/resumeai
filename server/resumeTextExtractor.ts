@@ -1,5 +1,16 @@
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import mammoth from 'mammoth';
+
+let cachedPdfJsPromise: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | null = null;
+
+async function getPdfJs() {
+  if (!cachedPdfJsPromise) {
+    cachedPdfJsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').catch((err) => {
+      cachedPdfJsPromise = null;
+      throw err;
+    });
+  }
+  return cachedPdfJsPromise;
+}
 
 // Polyfill Uint8Array.prototype.toHex if missing in Node environment
 if (typeof (Uint8Array.prototype as any).toHex !== 'function') {
@@ -49,6 +60,7 @@ export function cleanExtractedText(rawText: string): string {
 export async function extractTextFromPdfBuffer(buffer: Buffer | Uint8Array): Promise<ExtractedResume> {
   let pdfDocument: any = null;
   try {
+    const pdfjsLib = await getPdfJs();
     const uint8Array = new Uint8Array(buffer.length);
     uint8Array.set(buffer);
     const loadingTask = pdfjsLib.getDocument({

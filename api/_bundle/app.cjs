@@ -3693,8 +3693,17 @@ function computeHybridAtsBreakdown(params) {
 }
 
 // server/resumeTextExtractor.ts
-var pdfjsLib = __toESM(require("pdfjs-dist/legacy/build/pdf.mjs"), 1);
 var import_mammoth = __toESM(require("mammoth"), 1);
+var cachedPdfJsPromise = null;
+async function getPdfJs() {
+  if (!cachedPdfJsPromise) {
+    cachedPdfJsPromise = import("pdfjs-dist/legacy/build/pdf.mjs").catch((err) => {
+      cachedPdfJsPromise = null;
+      throw err;
+    });
+  }
+  return cachedPdfJsPromise;
+}
 if (typeof Uint8Array.prototype.toHex !== "function") {
   Uint8Array.prototype.toHex = function() {
     return Array.from(this).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -3714,6 +3723,7 @@ function cleanExtractedText(rawText) {
 async function extractTextFromPdfBuffer(buffer) {
   let pdfDocument = null;
   try {
+    const pdfjsLib = await getPdfJs();
     const uint8Array = new Uint8Array(buffer.length);
     uint8Array.set(buffer);
     const loadingTask = pdfjsLib.getDocument({
