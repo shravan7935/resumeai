@@ -31,7 +31,13 @@ export interface ServerConfig {
   operationLockTtlMs: number;
   analysisCacheTtlMs: number;
   stateStorageDir: string;
+  resumeStorageProvider: 'local' | 'tigris';
   resumeStorageDir: string;
+  s3Bucket: string;
+  s3Endpoint: string;
+  s3Region: string;
+  s3AccessKeyId: string;
+  s3SecretAccessKey: string;
   maxResumeFileSizeBytes: number;
   maxResumesPerUser: number;
   maxResumeStorageBytesPerUser: number;
@@ -210,10 +216,50 @@ export function validateHttpSecurityConfig(cfg: ServerConfig): void {
   });
 }
 
+export function resolveResumeStorageProvider(rawProvider?: string): 'local' | 'tigris' {
+  const normalized = (rawProvider || '').trim().toLowerCase();
+  if (!normalized || normalized === 'local' || normalized === 'backend_fs') {
+    return 'local';
+  }
+  if (normalized === 'tigris') {
+    return 'tigris';
+  }
+  throw new Error(
+    `Unsupported RESUME_STORAGE_PROVIDER "${rawProvider}". Expected "tigris" or "local".`
+  );
+}
+
+export function getMissingTigrisEnvVars(cfg: Pick<ServerConfig, 's3Bucket' | 's3Endpoint' | 's3AccessKeyId' | 's3SecretAccessKey'>): string[] {
+  const missing: string[] = [];
+  if (!cfg.s3Bucket) missing.push('S3_BUCKET');
+  if (!cfg.s3Endpoint) missing.push('S3_ENDPOINT');
+  if (!cfg.s3AccessKeyId) missing.push('S3_ACCESS_KEY_ID');
+  if (!cfg.s3SecretAccessKey) missing.push('S3_SECRET_ACCESS_KEY');
+  return missing;
+}
+
 export function validateStorageConfig(cfg: ServerConfig): void {
-  const resumeSafety = isUnsafeResumeStorageDir(cfg.resumeStorageDir);
-  if (resumeSafety.unsafe) {
-    throw new Error(resumeSafety.reason || 'Unsafe RESUME_STORAGE_DIR configuration.');
+  if (cfg.resumeStorageProvider === 'tigris') {
+    const missing = getMissingTigrisEnvVars(cfg);
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required Tigris object storage configuration: ${missing.join(', ')}.`
+      );
+    }
+    let parsedEndpoint: URL;
+    try {
+      parsedEndpoint = new URL(cfg.s3Endpoint);
+    } catch {
+      throw new Error('Invalid S3_ENDPOINT configuration: expected a valid https:// URL.');
+    }
+    if (parsedEndpoint.protocol !== 'https:' && parsedEndpoint.protocol !== 'http:') {
+      throw new Error('Invalid S3_ENDPOINT protocol: expected https:// or http://.');
+    }
+  } else {
+    const resumeSafety = isUnsafeResumeStorageDir(cfg.resumeStorageDir);
+    if (resumeSafety.unsafe) {
+      throw new Error(resumeSafety.reason || 'Unsafe RESUME_STORAGE_DIR configuration.');
+    }
   }
   if (cfg.persistentStateMode !== 'firestore') {
     const publicDir = path.resolve(process.cwd(), 'public').toLowerCase();
@@ -269,10 +315,16 @@ export function getServerConfig(): ServerConfig {
   const persistentStateMode: ServerConfig['persistentStateMode'] =
     rawStateMode === 'firestore' || rawStateMode === 'local' ? rawStateMode : 'auto';
 
+  const resumeStorageProvider = resolveResumeStorageProvider(process.env.RESUME_STORAGE_PROVIDER);
   const configuredResumeDir = (process.env.RESUME_STORAGE_DIR || '').trim();
   const resumeStorageDir = configuredResumeDir
     ? path.resolve(configuredResumeDir)
     : resolveDefaultResumeStorageDir();
+  const s3Bucket = (process.env.S3_BUCKET || '').trim();
+  const s3Endpoint = (process.env.S3_ENDPOINT || '').trim();
+  const s3Region = (process.env.S3_REGION || 'auto').trim() || 'auto';
+  const s3AccessKeyId = (process.env.S3_ACCESS_KEY_ID || '').trim();
+  const s3SecretAccessKey = (process.env.S3_SECRET_ACCESS_KEY || '').trim();
 
   const rawHstsMaxAge = Number(process.env.HSTS_MAX_AGE_SECONDS);
   const hstsMaxAgeSeconds =
@@ -307,7 +359,13 @@ export function getServerConfig(): ServerConfig {
     stateStorageDir:
       (process.env.STATE_STORAGE_DIR || '').trim() ||
       path.join(process.cwd(), '.resumeai-state'),
+    resumeStorageProvider,
     resumeStorageDir,
+    s3Bucket,
+    s3Endpoint,
+    s3Region,
+    s3AccessKeyId,
+    s3SecretAccessKey,
     maxResumeFileSizeBytes:
       Number(process.env.MAX_RESUME_FILE_SIZE_BYTES) || 5 * 1024 * 1024,
     maxResumesPerUser: Number(process.env.MAX_RESUMES_PER_USER) || 25,

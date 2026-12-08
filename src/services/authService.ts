@@ -768,7 +768,7 @@ export async function deleteUserAccount(options?: DeleteAccountOptions): Promise
     try {
       const userResumes = await getUserResumes(true, { forceRefresh: true });
       for (const r of userResumes) {
-        if (r.storageProvider === 'backend_fs' || r.storageKey) {
+        if (r.storageProvider === 'backend_fs' || r.storageProvider === 'tigris' || r.storageKey) {
           hasBackendStoredFiles = true;
           continue; // Cleaned up by DELETE /api/account below
         }

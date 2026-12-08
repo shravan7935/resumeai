@@ -421,7 +421,7 @@ export async function retrieveResumeFile(resume: Resume): Promise<File> {
   }
 
   // 0. Authenticated Private Backend Storage Retrieval
-  if (resume.storageProvider === 'backend_fs' || resume.storageKey) {
+  if (resume.storageProvider === 'backend_fs' || resume.storageProvider === 'tigris' || resume.storageKey) {
     if (resume.storageKey && !isAuthorizedStoragePath(currentUser.uid, resume.storageKey)) {
       throw new ResumeAccessError('You do not have permission to access this resume.', 'PERMISSION_DENIED');
     }
@@ -616,7 +616,7 @@ export async function resolveResumeText(resume: Resume): Promise<string> {
 
   // For backend-stored resumes, also try authenticated server-side text extraction endpoint
   if (
-    (resume.storageProvider === 'backend_fs' || resume.storageKey) &&
+    (resume.storageProvider === 'backend_fs' || resume.storageProvider === 'tigris' || resume.storageKey) &&
     !(fileRetrievalError instanceof ResumeAccessError &&
       (fileRetrievalError.code === 'PERMISSION_DENIED' || fileRetrievalError.code === 'UNAUTHENTICATED'))
   ) {
@@ -848,13 +848,12 @@ export async function deleteResume(
     }
 
     // Backend-managed private storage deletion (preserves soft-delete vs reference-counted hard delete)
-    if (existing.storageProvider === 'backend_fs' || existing.storageKey) {
+    if (existing.storageProvider === 'backend_fs' || existing.storageProvider === 'tigris' || existing.storageKey) {
       const idToken = await currentUser.getIdToken();
       const forceQuery = options?.forcePermanent ? '?forcePermanent=true' : '';
       const delController = new AbortController();
       const delTimer = setTimeout(() => delController.abort(), 5000);
       let delRes: Response | null = null;
-      let backendDeleted = false;
       let backendSoftDeleted = false;
 
       try {
@@ -871,39 +870,21 @@ export async function deleteResume(
 
         if (delRes.ok) {
           const delBody = (await delRes.json()) as { softDeleted?: boolean };
-          backendDeleted = true;
           backendSoftDeleted = Boolean(delBody.softDeleted);
-        } else if (delRes.status === 404) {
-          backendDeleted = true;
-        } else if (delRes.status === 401 || delRes.status === 403) {
+        } else if (delRes.status !== 404) {
           const errMsg = await parseResumeApiError(
             delRes,
-            'Permission denied while deleting resume.'
+            'Unable to delete resume from private storage.'
           );
           throw new Error(errMsg);
         }
       } catch (fetchErr: any) {
-        if (fetchErr instanceof Error && /permission denied/i.test(fetchErr.message)) {
-          throw fetchErr;
+        if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+          throw new Error('Delete request timed out. Please try again.');
         }
-        console.warn('[ResumeService] Backend delete unreachable/timed out; falling back to Firestore/local removal:', fetchErr);
+        throw fetchErr;
       } finally {
         clearTimeout(delTimer);
-      }
-
-      if (!backendDeleted) {
-        // Fallback: soft-delete or delete Firestore record so library removal never blocks on backend outage
-        const relatedAnalyses = await getAnalysesForResume(resumeId).catch(() => []);
-        const docRef = doc(db, 'resumes', resumeId);
-        if (relatedAnalyses.length > 0 && !options?.forcePermanent) {
-          await updateDoc(docRef, {
-            deletedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          backendSoftDeleted = true;
-        } else {
-          await deleteDoc(docRef).catch(() => {});
-        }
       }
 
       deleteLocalResume(currentUser.uid, resumeId);

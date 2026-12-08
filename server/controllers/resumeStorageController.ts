@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { Response } from 'express';
-import { getServerConfig } from '../config/env';
+import { detectServerlessRuntime, getServerConfig } from '../config/env';
 import { authenticateBearerRequest } from '../middleware/authMiddleware';
 import { enforceAuthenticatedRateLimit } from '../middleware/rateLimitMiddleware';
 import {
@@ -120,6 +120,16 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
         return sendError(res, 400, 'MISSING_FILE', 'Please attach a PDF or DOCX resume file.', requestId);
       }
 
+      if (detectServerlessRuntime().isServerless && storageProvider.providerName === 'backend_fs') {
+        return sendError(
+          res,
+          503,
+          'SERVERLESS_STORAGE_UNSUPPORTED',
+          'Durable remote object storage is not configured for this serverless deployment. Please configure a remote object storage provider (e.g., Cloudflare R2 / S3) or use a persistent Express host.',
+          requestId
+        );
+      }
+
       const cfg = getServerConfig();
       const targetRole = String(req.body?.targetRole || '').trim();
       const experienceLevel = String(req.body?.experienceLevel || '').trim();
@@ -144,7 +154,7 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
             !rec.deletedAt &&
             rec.contentHash === validated.contentHash &&
             rec.fileName === targetFileName &&
-            rec.storageProvider === 'backend_fs' &&
+            (rec.storageProvider === 'backend_fs' || rec.storageProvider === 'tigris') &&
             Boolean(rec.storageKey)
         );
 
@@ -180,7 +190,7 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
         let storageKey = '';
         const reusableRecord = existingList.find(
           (rec) =>
-            rec.storageProvider === 'backend_fs' &&
+            (rec.storageProvider === 'backend_fs' || rec.storageProvider === 'tigris') &&
             Boolean(rec.storageKey) &&
             rec.contentHash === validated.contentHash
         );
@@ -237,7 +247,7 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
           fileName: displayName,
           fileType: validated.mimeType,
           fileSize: validated.sizeBytes,
-          storageProvider: 'backend_fs',
+          storageProvider: storageProvider.providerName,
           storageKey,
           storagePath: `users/${uid}/resumes/${resumeId}/${validated.sanitizedFileName}`,
           downloadUrl: '',
@@ -485,7 +495,7 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
         const existingList = await metadataRepository.listByUser(uid, idToken);
         const reusable = existingList.find(
           (rec) =>
-            rec.storageProvider === 'backend_fs' &&
+            (rec.storageProvider === 'backend_fs' || rec.storageProvider === 'tigris') &&
             Boolean(rec.storageKey) &&
             rec.contentHash === validated.contentHash
         );
@@ -513,7 +523,7 @@ export function createResumeStorageControllers(deps: ResumeControllerDeps = defa
           fileName: sanitizeResumeFileName(validated.originalFileName, validated.ext),
           fileType: validated.mimeType,
           fileSize: validated.sizeBytes,
-          storageProvider: 'backend_fs',
+          storageProvider: storageProvider.providerName,
           storageKey: newStorageKey,
           storagePath: `users/${uid}/resumes/${resumeId}/${validated.sanitizedFileName}`,
           downloadUrl: '',

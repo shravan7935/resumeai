@@ -96,7 +96,7 @@ export async function checkDataIntegrity(
         message: 'Resume storageKey does not follow isolated user directory structure.',
       });
     }
-    if (resume.storageProvider === 'backend_fs' && resume.downloadUrl) {
+    if ((resume.storageProvider === 'backend_fs' || resume.storageProvider === 'tigris') && resume.downloadUrl) {
       issues.push({
         type: 'UNAUTHORIZED_STORAGE_PATH',
         severity: 'warning',

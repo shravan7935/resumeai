@@ -26,7 +26,6 @@ import { useAnalysis } from '../context/AnalysisContext';
 import { AnalysisInput, ExtractionStatus } from '../types';
 import { extractResumeText } from '../services/resumeParser';
 import { uploadResume, updateResume, validateResumeFile } from '../services/resumeService';
-import { saveLocalResume } from '../lib/storage/localStore';
 
 interface UploadedFileInfo {
   rawFile?: File;
@@ -388,39 +387,13 @@ export const AnalyzePage: React.FC = () => {
             savedDownloadUrl = savedResume.downloadUrl || '';
             toast.success('Upload Successful', 'Resume saved securely.');
           } catch (uploadError) {
-            const errMsg = uploadError instanceof Error ? uploadError.message : String(uploadError);
-            const isHardValidationOrQuotaError =
-              /signature|unsupported file format|exceeds|quota|empty|authentication required|permission/i.test(
-                errMsg
-              );
-            if (isHardValidationOrQuotaError) {
-              setFileError(errMsg);
-              toast.error('Upload Rejected', errMsg);
-              return;
-            }
-
-            console.warn('[AnalyzePage] Private storage upload unavailable; proceeding with local session:', uploadError);
-            // Non-fatal network outage fallback: create explicit local-only record without claiming cloud persistence
-            const localResumeId = `local-${Date.now()}`;
-            savedResumeId = localResumeId;
-            saveLocalResume(currentUser.uid, {
-              id: localResumeId,
-              userId: currentUser.uid,
-              fileName: file.name,
-              fileType: file.type,
-              fileSize: file.sizeBytes,
-              storagePath: '',
-              downloadUrl: '',
-              targetRole: targetRole.trim(),
-              experienceLevel,
-              jobDescription: jobDescription.trim(),
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
-            toast.warning(
-              'Local Session Only',
-              'Private cloud storage is temporarily unreachable; file is not persisted remotely.'
-            );
+            const errMsg =
+              uploadError instanceof Error
+                ? uploadError.message
+                : 'Private cloud storage is unavailable. Please try again shortly.';
+            setFileError(errMsg);
+            toast.error('Upload Failed', errMsg);
+            return;
           }
         } else if (savedResumeId) {
           // CASE 2: Re-scanning an existing resume record

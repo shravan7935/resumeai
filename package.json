@@ -19,6 +19,7 @@
     "firebase:deploy:indexes": "firebase deploy --only firestore:indexes --project ai-resume-analyzer-e1d58"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1186.0",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/multer": "^2.3.0",

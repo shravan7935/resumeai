@@ -1099,7 +1099,11 @@ export async function createAnalysisJobController(
           );
         }
         verifiedFileName = metaLookup.record.fileName || verifiedFileName;
-        if (metaLookup.record.storageProvider === 'backend_fs' && metaLookup.record.storageKey) {
+        if (
+          (metaLookup.record.storageProvider === 'backend_fs' ||
+            metaLookup.record.storageProvider === 'tigris') &&
+          metaLookup.record.storageKey
+        ) {
           const buffer = await defaultResumeStorageProvider.getObject(
             metaLookup.record.storageKey,
             authenticatedUid

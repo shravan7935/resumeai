@@ -12,3 +12,4 @@ secrets.env
 *.pem
 *.key
 .resumeai-state/
+.vercel

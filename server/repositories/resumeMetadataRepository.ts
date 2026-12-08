@@ -17,7 +17,7 @@ export interface BackendResumeRecord {
   fileName: string;
   fileType: string;
   fileSize: number;
-  storageProvider: 'backend_fs' | 'firebase_storage';
+  storageProvider: 'backend_fs' | 'tigris' | 'firebase_storage';
   storageKey?: string;
   storagePath: string;
   downloadUrl: string;

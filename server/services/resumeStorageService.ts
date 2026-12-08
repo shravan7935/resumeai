@@ -2,14 +2,27 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadBucketCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import {
   detectServerlessRuntime,
+  getMissingTigrisEnvVars,
   getServerConfig,
   isUnsafeResumeStorageDir,
 } from '../config/env';
 import { SupportedResumeExtension } from '../utils/fileValidation';
 
+export type ResumeStorageProviderName = 'backend_fs' | 'tigris';
+
 export interface StoredResumeObject {
-  storageProvider: 'backend_fs';
+  storageProvider: ResumeStorageProviderName;
   storageKey: string;
   contentHash: string;
   sizeBytes: number;
@@ -26,7 +39,7 @@ export interface PutResumeObjectParams {
 }
 
 export interface ResumeFileStorageProvider {
-  readonly providerName: 'backend_fs';
+  readonly providerName: ResumeStorageProviderName;
   putObject(params: PutResumeObjectParams): Promise<StoredResumeObject>;
   getObject(storageKey: string, expectedUid: string): Promise<Buffer>;
   existsObject(storageKey: string, expectedUid: string): Promise<boolean>;
@@ -295,4 +308,347 @@ export class LocalDiskResumeFileStorageProvider implements ResumeFileStorageProv
   }
 }
 
-export const defaultResumeStorageProvider = new LocalDiskResumeFileStorageProvider();
+export interface TigrisStorageOptions {
+  bucket?: string;
+  endpoint?: string;
+  region?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  requestTimeoutMs?: number;
+  maxRetries?: number;
+  client?: Pick<S3Client, 'send'>;
+}
+
+function isS3NotFoundError(err: any): boolean {
+  const name = String(err?.name || '');
+  const code = String(err?.Code || err?.code || '');
+  const status = err?.$metadata?.httpStatusCode;
+  return name === 'NoSuchKey' || name === 'NotFound' || code === 'NoSuchKey' || code === 'NotFound' || status === 404;
+}
+
+function isTransientS3Error(err: any): boolean {
+  const status = err?.$metadata?.httpStatusCode;
+  const code = String(err?.code || err?.name || '');
+  if (typeof status === 'number' && (status === 429 || status >= 500)) {
+    return true;
+  }
+  return (
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EAI_AGAIN' ||
+    code === 'TimeoutError' ||
+    code === 'AbortError'
+  );
+}
+
+async function readS3BodyToBuffer(body: any): Promise<Buffer> {
+  if (!body) {
+    return Buffer.alloc(0);
+  }
+  if (Buffer.isBuffer(body)) {
+    return body;
+  }
+  if (body instanceof Uint8Array) {
+    return Buffer.from(body);
+  }
+  if (typeof body.transformToByteArray === 'function') {
+    const bytes = await body.transformToByteArray();
+    return Buffer.from(bytes);
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of body as AsyncIterable<Uint8Array | Buffer | string>) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Private S3-compatible object storage provider for Tigris (`https://t3.storage.dev`).
+ * All keys are strictly UID-scoped (`users/{uid}/resumes/{objectId}.{ext}`) with no public ACLs or URLs.
+ */
+export class TigrisResumeFileStorageProvider implements ResumeFileStorageProvider {
+  readonly providerName = 'tigris' as const;
+  private readonly bucket: string;
+  private readonly endpoint: string;
+  private readonly requestTimeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly client: Pick<S3Client, 'send'>;
+
+  constructor(options?: TigrisStorageOptions) {
+    const cfg = getServerConfig();
+    this.bucket = (options?.bucket ?? cfg.s3Bucket).trim();
+    this.endpoint = (options?.endpoint ?? cfg.s3Endpoint).trim();
+    const region = (options?.region ?? cfg.s3Region).trim() || 'auto';
+    const accessKeyId = (options?.accessKeyId ?? cfg.s3AccessKeyId).trim();
+    const secretAccessKey = (options?.secretAccessKey ?? cfg.s3SecretAccessKey).trim();
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? 15000;
+    this.maxRetries = options?.maxRetries ?? 2;
+
+    if (options?.client) {
+      if (!this.bucket) {
+        throw new Error('Missing required Tigris object storage configuration: S3_BUCKET.');
+      }
+      this.client = options.client;
+    } else {
+      const missing = getMissingTigrisEnvVars({
+        s3Bucket: this.bucket,
+        s3Endpoint: this.endpoint,
+        s3AccessKeyId: accessKeyId,
+        s3SecretAccessKey: secretAccessKey,
+      });
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing required Tigris object storage configuration: ${missing.join(', ')}.`
+        );
+      }
+      this.client = new S3Client({
+        region,
+        endpoint: this.endpoint,
+        credentials: {
+          accessKeyId,
+          secretAccessKey,
+        },
+        maxAttempts: this.maxRetries + 1,
+      });
+    }
+  }
+
+  getBaseDir(): string {
+    return `tigris://${this.bucket}`;
+  }
+
+  private assertUidScopedKey(storageKey: string, expectedUid: string): string {
+    const parsed = parseBackendStorageKey(storageKey);
+    if (!parsed) {
+      throw new Error('Malformed resume storage key.');
+    }
+    if (!expectedUid || parsed.uid !== expectedUid) {
+      throw new Error('Cross-user storage key access denied.');
+    }
+    return `users/${parsed.uid}/resumes/${parsed.objectId}.${parsed.ext}`;
+  }
+
+  private async sendWithRetry<T>(commandFactory: () => any): Promise<T> {
+    let attempt = 0;
+    while (true) {
+      attempt++;
+      const abortSignal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(this.requestTimeoutMs)
+          : undefined;
+      try {
+        return (await this.client.send(commandFactory(), { abortSignal } as any)) as T;
+      } catch (err: unknown) {
+        if (attempt > this.maxRetries || !isTransientS3Error(err)) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(250 * attempt, 1000)));
+      }
+    }
+  }
+
+  async putObject(params: PutResumeObjectParams): Promise<StoredResumeObject> {
+    const storageKey = buildBackendStorageKey(params.uid, params.objectId, params.ext);
+    await this.sendWithRetry(
+      () =>
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: storageKey,
+          Body: params.buffer,
+          ContentType: params.mimeType,
+          ContentLength: params.buffer.length,
+          Metadata: {
+            'content-hash': params.contentHash,
+          },
+        })
+    );
+
+    return {
+      storageProvider: this.providerName,
+      storageKey,
+      contentHash: params.contentHash,
+      sizeBytes: params.buffer.length,
+      mimeType: params.mimeType,
+    };
+  }
+
+  async getObject(storageKey: string, expectedUid: string): Promise<Buffer> {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      const response = await this.sendWithRetry<{ Body?: any }>(
+        () =>
+          new GetObjectCommand({
+            Bucket: this.bucket,
+            Key: safeKey,
+          })
+      );
+      return await readS3BodyToBuffer(response?.Body);
+    } catch (err: unknown) {
+      if (isS3NotFoundError(err)) {
+        const notFound = new Error('Resume object not found in private storage.') as Error & {
+          code: string;
+        };
+        notFound.code = 'ENOENT';
+        throw notFound;
+      }
+      throw err;
+    }
+  }
+
+  async existsObject(storageKey: string, expectedUid: string): Promise<boolean> {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      await this.sendWithRetry(
+        () =>
+          new HeadObjectCommand({
+            Bucket: this.bucket,
+            Key: safeKey,
+          })
+      );
+      return true;
+    } catch (err: unknown) {
+      if (isS3NotFoundError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async deleteObject(storageKey: string, expectedUid: string): Promise<boolean> {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      await this.sendWithRetry(
+        () =>
+          new DeleteObjectCommand({
+            Bucket: this.bucket,
+            Key: safeKey,
+          })
+      );
+      return true;
+    } catch (err: unknown) {
+      if (isS3NotFoundError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async purgeUser(uid: string): Promise<{ deletedFiles: number }> {
+    if (!isValidStorageUid(uid)) {
+      throw new Error('Forbidden or invalid user directory identifier.');
+    }
+    const prefix = `users/${uid}/resumes/`;
+    let continuationToken: string | undefined;
+    let deletedFiles = 0;
+
+    do {
+      const listRes = await this.sendWithRetry<{
+        Contents?: Array<{ Key?: string }>;
+        IsTruncated?: boolean;
+        NextContinuationToken?: string;
+      }>(
+        () =>
+          new ListObjectsV2Command({
+            Bucket: this.bucket,
+            Prefix: prefix,
+            ContinuationToken: continuationToken,
+          })
+      );
+
+      const keys = (listRes?.Contents || [])
+        .map((obj) => obj.Key)
+        .filter((k): k is string => Boolean(k && k.startsWith(prefix)));
+
+      if (keys.length > 0) {
+        await this.sendWithRetry(
+          () =>
+            new DeleteObjectsCommand({
+              Bucket: this.bucket,
+              Delete: {
+                Objects: keys.map((Key) => ({ Key })),
+                Quiet: true,
+              },
+            })
+        );
+        deletedFiles += keys.length;
+      }
+
+      continuationToken = listRes?.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return { deletedFiles };
+  }
+
+  async getUserUsage(uid: string): Promise<{ fileCount: number; totalBytes: number }> {
+    if (!isValidStorageUid(uid)) {
+      throw new Error('Forbidden or invalid user directory identifier.');
+    }
+    const prefix = `users/${uid}/resumes/`;
+    let continuationToken: string | undefined;
+    let fileCount = 0;
+    let totalBytes = 0;
+
+    do {
+      const listRes = await this.sendWithRetry<{
+        Contents?: Array<{ Key?: string; Size?: number }>;
+        IsTruncated?: boolean;
+        NextContinuationToken?: string;
+      }>(
+        () =>
+          new ListObjectsV2Command({
+            Bucket: this.bucket,
+            Prefix: prefix,
+            ContinuationToken: continuationToken,
+          })
+      );
+
+      for (const obj of listRes?.Contents || []) {
+        if (obj.Key && obj.Key.startsWith(prefix)) {
+          fileCount++;
+          totalBytes += typeof obj.Size === 'number' ? obj.Size : 0;
+        }
+      }
+
+      continuationToken = listRes?.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return { fileCount, totalBytes };
+  }
+
+  async checkWritable(): Promise<{ writable: boolean; errorCode?: string }> {
+    try {
+      await this.sendWithRetry(() => new HeadBucketCommand({ Bucket: this.bucket }));
+      return { writable: true };
+    } catch (err: any) {
+      return {
+        writable: false,
+        errorCode:
+          typeof err?.name === 'string' && err.name
+            ? err.name
+            : typeof err?.code === 'string'
+            ? err.code
+            : 'TIGRIS_UNREACHABLE',
+      };
+    }
+  }
+}
+
+export function createResumeStorageProvider(): ResumeFileStorageProvider {
+  const cfg = getServerConfig();
+  if (cfg.resumeStorageProvider === 'tigris') {
+    validateStorageConfigInternal(cfg);
+    return new TigrisResumeFileStorageProvider();
+  }
+  return new LocalDiskResumeFileStorageProvider();
+}
+
+function validateStorageConfigInternal(cfg: ReturnType<typeof getServerConfig>): void {
+  const missing = getMissingTigrisEnvVars(cfg);
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Tigris object storage configuration: ${missing.join(', ')}.`
+    );
+  }
+}
+
+export const defaultResumeStorageProvider: ResumeFileStorageProvider = createResumeStorageProvider();

@@ -191,10 +191,48 @@ function validateHttpSecurityConfig(cfg2) {
     isProduction: cfg2.isProduction
   });
 }
+function resolveResumeStorageProvider(rawProvider) {
+  const normalized = (rawProvider || "").trim().toLowerCase();
+  if (!normalized || normalized === "local" || normalized === "backend_fs") {
+    return "local";
+  }
+  if (normalized === "tigris") {
+    return "tigris";
+  }
+  throw new Error(
+    `Unsupported RESUME_STORAGE_PROVIDER "${rawProvider}". Expected "tigris" or "local".`
+  );
+}
+function getMissingTigrisEnvVars(cfg2) {
+  const missing = [];
+  if (!cfg2.s3Bucket) missing.push("S3_BUCKET");
+  if (!cfg2.s3Endpoint) missing.push("S3_ENDPOINT");
+  if (!cfg2.s3AccessKeyId) missing.push("S3_ACCESS_KEY_ID");
+  if (!cfg2.s3SecretAccessKey) missing.push("S3_SECRET_ACCESS_KEY");
+  return missing;
+}
 function validateStorageConfig(cfg2) {
-  const resumeSafety = isUnsafeResumeStorageDir(cfg2.resumeStorageDir);
-  if (resumeSafety.unsafe) {
-    throw new Error(resumeSafety.reason || "Unsafe RESUME_STORAGE_DIR configuration.");
+  if (cfg2.resumeStorageProvider === "tigris") {
+    const missing = getMissingTigrisEnvVars(cfg2);
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required Tigris object storage configuration: ${missing.join(", ")}.`
+      );
+    }
+    let parsedEndpoint;
+    try {
+      parsedEndpoint = new URL(cfg2.s3Endpoint);
+    } catch {
+      throw new Error("Invalid S3_ENDPOINT configuration: expected a valid https:// URL.");
+    }
+    if (parsedEndpoint.protocol !== "https:" && parsedEndpoint.protocol !== "http:") {
+      throw new Error("Invalid S3_ENDPOINT protocol: expected https:// or http://.");
+    }
+  } else {
+    const resumeSafety = isUnsafeResumeStorageDir(cfg2.resumeStorageDir);
+    if (resumeSafety.unsafe) {
+      throw new Error(resumeSafety.reason || "Unsafe RESUME_STORAGE_DIR configuration.");
+    }
   }
   if (cfg2.persistentStateMode !== "firestore") {
     const publicDir = import_path.default.resolve(process.cwd(), "public").toLowerCase();
@@ -237,8 +275,14 @@ function getServerConfig() {
   }
   const rawStateMode = (process.env.PERSISTENT_STATE_MODE || "auto").trim().toLowerCase();
   const persistentStateMode = rawStateMode === "firestore" || rawStateMode === "local" ? rawStateMode : "auto";
+  const resumeStorageProvider = resolveResumeStorageProvider(process.env.RESUME_STORAGE_PROVIDER);
   const configuredResumeDir = (process.env.RESUME_STORAGE_DIR || "").trim();
   const resumeStorageDir = configuredResumeDir ? import_path.default.resolve(configuredResumeDir) : resolveDefaultResumeStorageDir();
+  const s3Bucket = (process.env.S3_BUCKET || "").trim();
+  const s3Endpoint = (process.env.S3_ENDPOINT || "").trim();
+  const s3Region = (process.env.S3_REGION || "auto").trim() || "auto";
+  const s3AccessKeyId = (process.env.S3_ACCESS_KEY_ID || "").trim();
+  const s3SecretAccessKey = (process.env.S3_SECRET_ACCESS_KEY || "").trim();
   const rawHstsMaxAge = Number(process.env.HSTS_MAX_AGE_SECONDS);
   const hstsMaxAgeSeconds = Number.isFinite(rawHstsMaxAge) && rawHstsMaxAge >= 0 ? Math.floor(rawHstsMaxAge) : 15552e3;
   return {
@@ -264,7 +308,13 @@ function getServerConfig() {
     operationLockTtlMs: Number(process.env.OPERATION_LOCK_TTL_MS) || 60 * 1e3,
     analysisCacheTtlMs: Number(process.env.ANALYSIS_CACHE_TTL_MS) || 24 * 60 * 60 * 1e3,
     stateStorageDir: (process.env.STATE_STORAGE_DIR || "").trim() || import_path.default.join(process.cwd(), ".resumeai-state"),
+    resumeStorageProvider,
     resumeStorageDir,
+    s3Bucket,
+    s3Endpoint,
+    s3Region,
+    s3AccessKeyId,
+    s3SecretAccessKey,
     maxResumeFileSizeBytes: Number(process.env.MAX_RESUME_FILE_SIZE_BYTES) || 5 * 1024 * 1024,
     maxResumesPerUser: Number(process.env.MAX_RESUMES_PER_USER) || 25,
     maxResumeStorageBytesPerUser: Number(process.env.MAX_RESUME_STORAGE_BYTES_PER_USER) || 50 * 1024 * 1024,
@@ -2848,6 +2898,7 @@ var defaultEmailProvider = new ConfiguredEmailProvider();
 var import_crypto8 = __toESM(require("crypto"), 1);
 var import_fs4 = __toESM(require("fs"), 1);
 var import_path5 = __toESM(require("path"), 1);
+var import_client_s3 = require("@aws-sdk/client-s3");
 var SAFE_UID_PATTERN = /^[A-Za-z0-9._-]{3,128}$/;
 var SAFE_OBJECT_ID_PATTERN = /^[A-Za-z0-9._-]{3,128}$/;
 var STORAGE_KEY_PATTERN = /^users\/([A-Za-z0-9._-]{3,128})\/resumes\/([A-Za-z0-9._-]{3,128})\.(pdf|docx)$/;
@@ -3064,7 +3115,269 @@ var LocalDiskResumeFileStorageProvider = class {
     return removed;
   }
 };
-var defaultResumeStorageProvider = new LocalDiskResumeFileStorageProvider();
+function isS3NotFoundError(err) {
+  const name = String(err?.name || "");
+  const code = String(err?.Code || err?.code || "");
+  const status = err?.$metadata?.httpStatusCode;
+  return name === "NoSuchKey" || name === "NotFound" || code === "NoSuchKey" || code === "NotFound" || status === 404;
+}
+function isTransientS3Error(err) {
+  const status = err?.$metadata?.httpStatusCode;
+  const code = String(err?.code || err?.name || "");
+  if (typeof status === "number" && (status === 429 || status >= 500)) {
+    return true;
+  }
+  return code === "ECONNRESET" || code === "ETIMEDOUT" || code === "EAI_AGAIN" || code === "TimeoutError" || code === "AbortError";
+}
+async function readS3BodyToBuffer(body) {
+  if (!body) {
+    return Buffer.alloc(0);
+  }
+  if (Buffer.isBuffer(body)) {
+    return body;
+  }
+  if (body instanceof Uint8Array) {
+    return Buffer.from(body);
+  }
+  if (typeof body.transformToByteArray === "function") {
+    const bytes = await body.transformToByteArray();
+    return Buffer.from(bytes);
+  }
+  const chunks = [];
+  for await (const chunk of body) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+var TigrisResumeFileStorageProvider = class {
+  constructor(options) {
+    this.providerName = "tigris";
+    const cfg2 = getServerConfig();
+    this.bucket = (options?.bucket ?? cfg2.s3Bucket).trim();
+    this.endpoint = (options?.endpoint ?? cfg2.s3Endpoint).trim();
+    const region = (options?.region ?? cfg2.s3Region).trim() || "auto";
+    const accessKeyId = (options?.accessKeyId ?? cfg2.s3AccessKeyId).trim();
+    const secretAccessKey = (options?.secretAccessKey ?? cfg2.s3SecretAccessKey).trim();
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? 15e3;
+    this.maxRetries = options?.maxRetries ?? 2;
+    if (options?.client) {
+      if (!this.bucket) {
+        throw new Error("Missing required Tigris object storage configuration: S3_BUCKET.");
+      }
+      this.client = options.client;
+    } else {
+      const missing = getMissingTigrisEnvVars({
+        s3Bucket: this.bucket,
+        s3Endpoint: this.endpoint,
+        s3AccessKeyId: accessKeyId,
+        s3SecretAccessKey: secretAccessKey
+      });
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing required Tigris object storage configuration: ${missing.join(", ")}.`
+        );
+      }
+      this.client = new import_client_s3.S3Client({
+        region,
+        endpoint: this.endpoint,
+        credentials: {
+          accessKeyId,
+          secretAccessKey
+        },
+        maxAttempts: this.maxRetries + 1
+      });
+    }
+  }
+  getBaseDir() {
+    return `tigris://${this.bucket}`;
+  }
+  assertUidScopedKey(storageKey, expectedUid) {
+    const parsed = parseBackendStorageKey(storageKey);
+    if (!parsed) {
+      throw new Error("Malformed resume storage key.");
+    }
+    if (!expectedUid || parsed.uid !== expectedUid) {
+      throw new Error("Cross-user storage key access denied.");
+    }
+    return `users/${parsed.uid}/resumes/${parsed.objectId}.${parsed.ext}`;
+  }
+  async sendWithRetry(commandFactory) {
+    let attempt = 0;
+    while (true) {
+      attempt++;
+      const abortSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(this.requestTimeoutMs) : void 0;
+      try {
+        return await this.client.send(commandFactory(), { abortSignal });
+      } catch (err) {
+        if (attempt > this.maxRetries || !isTransientS3Error(err)) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(250 * attempt, 1e3)));
+      }
+    }
+  }
+  async putObject(params) {
+    const storageKey = buildBackendStorageKey(params.uid, params.objectId, params.ext);
+    await this.sendWithRetry(
+      () => new import_client_s3.PutObjectCommand({
+        Bucket: this.bucket,
+        Key: storageKey,
+        Body: params.buffer,
+        ContentType: params.mimeType,
+        ContentLength: params.buffer.length,
+        Metadata: {
+          "content-hash": params.contentHash
+        }
+      })
+    );
+    return {
+      storageProvider: this.providerName,
+      storageKey,
+      contentHash: params.contentHash,
+      sizeBytes: params.buffer.length,
+      mimeType: params.mimeType
+    };
+  }
+  async getObject(storageKey, expectedUid) {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      const response = await this.sendWithRetry(
+        () => new import_client_s3.GetObjectCommand({
+          Bucket: this.bucket,
+          Key: safeKey
+        })
+      );
+      return await readS3BodyToBuffer(response?.Body);
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        const notFound = new Error("Resume object not found in private storage.");
+        notFound.code = "ENOENT";
+        throw notFound;
+      }
+      throw err;
+    }
+  }
+  async existsObject(storageKey, expectedUid) {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      await this.sendWithRetry(
+        () => new import_client_s3.HeadObjectCommand({
+          Bucket: this.bucket,
+          Key: safeKey
+        })
+      );
+      return true;
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+  async deleteObject(storageKey, expectedUid) {
+    const safeKey = this.assertUidScopedKey(storageKey, expectedUid);
+    try {
+      await this.sendWithRetry(
+        () => new import_client_s3.DeleteObjectCommand({
+          Bucket: this.bucket,
+          Key: safeKey
+        })
+      );
+      return true;
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+  async purgeUser(uid) {
+    if (!isValidStorageUid(uid)) {
+      throw new Error("Forbidden or invalid user directory identifier.");
+    }
+    const prefix = `users/${uid}/resumes/`;
+    let continuationToken;
+    let deletedFiles = 0;
+    do {
+      const listRes = await this.sendWithRetry(
+        () => new import_client_s3.ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken
+        })
+      );
+      const keys = (listRes?.Contents || []).map((obj) => obj.Key).filter((k) => Boolean(k && k.startsWith(prefix)));
+      if (keys.length > 0) {
+        await this.sendWithRetry(
+          () => new import_client_s3.DeleteObjectsCommand({
+            Bucket: this.bucket,
+            Delete: {
+              Objects: keys.map((Key) => ({ Key })),
+              Quiet: true
+            }
+          })
+        );
+        deletedFiles += keys.length;
+      }
+      continuationToken = listRes?.IsTruncated ? listRes.NextContinuationToken : void 0;
+    } while (continuationToken);
+    return { deletedFiles };
+  }
+  async getUserUsage(uid) {
+    if (!isValidStorageUid(uid)) {
+      throw new Error("Forbidden or invalid user directory identifier.");
+    }
+    const prefix = `users/${uid}/resumes/`;
+    let continuationToken;
+    let fileCount = 0;
+    let totalBytes = 0;
+    do {
+      const listRes = await this.sendWithRetry(
+        () => new import_client_s3.ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken
+        })
+      );
+      for (const obj of listRes?.Contents || []) {
+        if (obj.Key && obj.Key.startsWith(prefix)) {
+          fileCount++;
+          totalBytes += typeof obj.Size === "number" ? obj.Size : 0;
+        }
+      }
+      continuationToken = listRes?.IsTruncated ? listRes.NextContinuationToken : void 0;
+    } while (continuationToken);
+    return { fileCount, totalBytes };
+  }
+  async checkWritable() {
+    try {
+      await this.sendWithRetry(() => new import_client_s3.HeadBucketCommand({ Bucket: this.bucket }));
+      return { writable: true };
+    } catch (err) {
+      return {
+        writable: false,
+        errorCode: typeof err?.name === "string" && err.name ? err.name : typeof err?.code === "string" ? err.code : "TIGRIS_UNREACHABLE"
+      };
+    }
+  }
+};
+function createResumeStorageProvider() {
+  const cfg2 = getServerConfig();
+  if (cfg2.resumeStorageProvider === "tigris") {
+    validateStorageConfigInternal(cfg2);
+    return new TigrisResumeFileStorageProvider();
+  }
+  return new LocalDiskResumeFileStorageProvider();
+}
+function validateStorageConfigInternal(cfg2) {
+  const missing = getMissingTigrisEnvVars(cfg2);
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Tigris object storage configuration: ${missing.join(", ")}.`
+    );
+  }
+}
+var defaultResumeStorageProvider = createResumeStorageProvider();
 
 // server/controllers/healthController.ts
 function safeTokenEquals(provided, expected) {
@@ -5762,7 +6075,7 @@ async function createAnalysisJobController(req, res) {
           );
         }
         verifiedFileName = metaLookup.record.fileName || verifiedFileName;
-        if (metaLookup.record.storageProvider === "backend_fs" && metaLookup.record.storageKey) {
+        if ((metaLookup.record.storageProvider === "backend_fs" || metaLookup.record.storageProvider === "tigris") && metaLookup.record.storageKey) {
           const buffer = await defaultResumeStorageProvider.getObject(
             metaLookup.record.storageKey,
             authenticatedUid
@@ -9312,6 +9625,15 @@ function createResumeStorageControllers(deps = defaultDeps) {
       if (!req.file || !req.file.buffer) {
         return sendError(res, 400, "MISSING_FILE", "Please attach a PDF or DOCX resume file.", requestId);
       }
+      if (detectServerlessRuntime().isServerless && storageProvider.providerName === "backend_fs") {
+        return sendError(
+          res,
+          503,
+          "SERVERLESS_STORAGE_UNSUPPORTED",
+          "Durable remote object storage is not configured for this serverless deployment. Please configure a remote object storage provider (e.g., Cloudflare R2 / S3) or use a persistent Express host.",
+          requestId
+        );
+      }
       const cfg2 = getServerConfig();
       const targetRole = String(req.body?.targetRole || "").trim();
       const experienceLevel = String(req.body?.experienceLevel || "").trim();
@@ -9327,7 +9649,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
         const existingList = await metadataRepository.listByUser(uid, idToken);
         const targetFileName = import_path7.default.basename(req.file.originalname.trim() || validated.sanitizedFileName);
         const exactDuplicate = existingList.find(
-          (rec) => !rec.deletedAt && rec.contentHash === validated.contentHash && rec.fileName === targetFileName && rec.storageProvider === "backend_fs" && Boolean(rec.storageKey)
+          (rec) => !rec.deletedAt && rec.contentHash === validated.contentHash && rec.fileName === targetFileName && (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey)
         );
         if (exactDuplicate && exactDuplicate.storageKey) {
           const blobExists = await storageProvider.existsObject(exactDuplicate.storageKey, uid);
@@ -9353,7 +9675,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
         }
         let storageKey = "";
         const reusableRecord = existingList.find(
-          (rec) => rec.storageProvider === "backend_fs" && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
+          (rec) => (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
         );
         if (reusableRecord?.storageKey) {
           const blobExists = await storageProvider.existsObject(reusableRecord.storageKey, uid);
@@ -9402,7 +9724,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
           fileName: displayName,
           fileType: validated.mimeType,
           fileSize: validated.sizeBytes,
-          storageProvider: "backend_fs",
+          storageProvider: storageProvider.providerName,
           storageKey,
           storagePath: `users/${uid}/resumes/${resumeId}/${validated.sanitizedFileName}`,
           downloadUrl: "",
@@ -9619,7 +9941,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
         });
         const existingList = await metadataRepository.listByUser(uid, idToken);
         const reusable = existingList.find(
-          (rec) => rec.storageProvider === "backend_fs" && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
+          (rec) => (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
         );
         if (reusable?.storageKey && await storageProvider.existsObject(reusable.storageKey, uid)) {
           newStorageKey = reusable.storageKey;
@@ -9643,7 +9965,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
           fileName: sanitizeResumeFileName(validated.originalFileName, validated.ext),
           fileType: validated.mimeType,
           fileSize: validated.sizeBytes,
-          storageProvider: "backend_fs",
+          storageProvider: storageProvider.providerName,
           storageKey: newStorageKey,
           storagePath: `users/${uid}/resumes/${resumeId}/${validated.sanitizedFileName}`,
           downloadUrl: "",
