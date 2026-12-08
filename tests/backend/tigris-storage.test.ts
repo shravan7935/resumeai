@@ -401,6 +401,26 @@ describe('Tigris S3-Compatible Private Resume Storage Integration', () => {
         .delete(`/api/resumes/${resumeId}?forcePermanent=true`)
         .set('Authorization', `Bearer ${aliceToken}`);
       expect(delRes.status).toBe(200);
+
+      // 8. Large PDF within 5 MB limit (~4 MB) succeeds while >5 MB is rejected with 413
+      const largePdf = Buffer.concat([samplePdf, Buffer.alloc(4 * 1024 * 1024, 0x20)]);
+      const largeRes = await request(testApp)
+        .post('/api/resumes')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .field('targetRole', 'Backend Engineer')
+        .field('experienceLevel', 'Mid')
+        .attach('resume', largePdf, 'large_resume.pdf');
+      expect(largeRes.status).toBe(201);
+      expect(largeRes.body.resume.storageProvider).toBe('tigris');
+
+      const oversizedPdf = Buffer.concat([samplePdf, Buffer.alloc(5 * 1024 * 1024 + 1024, 0x20)]);
+      const oversizedRes = await request(testApp)
+        .post('/api/resumes')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .field('targetRole', 'Backend Engineer')
+        .field('experienceLevel', 'Mid')
+        .attach('resume', oversizedPdf, 'too_big.pdf');
+      expect(oversizedRes.status).toBe(413);
     } finally {
       await fs.promises.rm(tmpMetaDir, { recursive: true, force: true });
     }

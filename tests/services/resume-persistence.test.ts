@@ -10,6 +10,7 @@ import {
   resolveResumeText,
   clearResumesCache,
   clearResumeTextCache,
+  computeResumeUploadTimeoutMs,
   MAX_RESUME_FILE_SIZE,
 } from '../../src/services/resumeService';
 import * as firestoreModule from 'firebase/firestore';
@@ -114,6 +115,27 @@ describe('Resume Persistence & Private Backend Storage Service', () => {
       await expect(
         uploadResume(file, { targetRole: 'Dev', experienceLevel: 'Fresher' })
       ).rejects.toThrow('Authentication required');
+    });
+
+    it('computes adaptive upload timeouts scaled by file size up to 45s', () => {
+      expect(computeResumeUploadTimeoutMs(100 * 1024)).toBe(28000);
+      expect(computeResumeUploadTimeoutMs(2 * 1024 * 1024)).toBe(31000);
+      expect(computeResumeUploadTimeoutMs(5 * 1024 * 1024)).toBe(40000);
+      expect(computeResumeUploadTimeoutMs(10 * 1024 * 1024)).toBe(45000);
+    });
+
+    it('handles caller-triggered cancellation cleanly without misreporting timeout', async () => {
+      const file = new File(['%PDF-1.4 content'], 'cancel_test.pdf', { type: 'application/pdf' });
+      const callerController = new AbortController();
+      callerController.abort();
+
+      await expect(
+        uploadResume(file, {
+          targetRole: 'Dev',
+          experienceLevel: 'Fresher',
+          signal: callerController.signal,
+        })
+      ).rejects.toThrow('Resume upload was cancelled.');
     });
 
     it('surfaces backend storage failures without silent data loss', async () => {

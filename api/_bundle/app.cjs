@@ -3201,11 +3201,12 @@ var TigrisResumeFileStorageProvider = class {
     }
     return `users/${parsed.uid}/resumes/${parsed.objectId}.${parsed.ext}`;
   }
-  async sendWithRetry(commandFactory) {
+  async sendWithRetry(commandFactory, timeoutOverrideMs) {
     let attempt = 0;
+    const perAttemptTimeoutMs = timeoutOverrideMs ?? this.requestTimeoutMs;
     while (true) {
       attempt++;
-      const abortSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(this.requestTimeoutMs) : void 0;
+      const abortSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(perAttemptTimeoutMs) : void 0;
       try {
         return await this.client.send(commandFactory(), { abortSignal });
       } catch (err) {
@@ -3218,6 +3219,7 @@ var TigrisResumeFileStorageProvider = class {
   }
   async putObject(params) {
     const storageKey = buildBackendStorageKey(params.uid, params.objectId, params.ext);
+    const putTimeoutMs = Math.max(this.requestTimeoutMs, 25e3);
     await this.sendWithRetry(
       () => new import_client_s3.PutObjectCommand({
         Bucket: this.bucket,
@@ -3228,7 +3230,8 @@ var TigrisResumeFileStorageProvider = class {
         Metadata: {
           "content-hash": params.contentHash
         }
-      })
+      }),
+      putTimeoutMs
     );
     return {
       storageProvider: this.providerName,
@@ -9617,12 +9620,14 @@ function createResumeStorageControllers(deps = defaultDeps) {
   const { storageProvider, metadataRepository } = deps;
   return {
     async uploadResume(req, res) {
+      const requestStartMs = Date.now();
       const requestId = req.requestId || import_crypto27.default.randomUUID();
       const auth = await authenticateBearerRequest(req, res, {
         missingHeaderCode: "UNAUTHORIZED",
         missingHeaderMessage: "Authentication required to upload resumes."
       });
       if (!auth) return res;
+      const authMs = Date.now() - requestStartMs;
       const { uid, idToken } = auth;
       if (!await enforceAuthenticatedRateLimit(req, res, {
         bucket: "storage_write",
@@ -9656,7 +9661,9 @@ function createResumeStorageControllers(deps = defaultDeps) {
           mimeType: req.file.mimetype,
           maxSizeBytes: cfg2.maxResumeFileSizeBytes
         });
+        const metaListStartMs = Date.now();
         const existingList = await metadataRepository.listByUser(uid, idToken);
+        const metadataListMs = Date.now() - metaListStartMs;
         const targetFileName = import_path7.default.basename(req.file.originalname.trim() || validated.sanitizedFileName);
         const exactDuplicate = existingList.find(
           (rec) => !rec.deletedAt && rec.contentHash === validated.contentHash && rec.fileName === targetFileName && (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey)
@@ -9684,6 +9691,8 @@ function createResumeStorageControllers(deps = defaultDeps) {
           }
         }
         let storageKey = "";
+        let usageCheckMs = 0;
+        let storagePutMs = 0;
         const reusableRecord = existingList.find(
           (rec) => (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
         );
@@ -9695,7 +9704,9 @@ function createResumeStorageControllers(deps = defaultDeps) {
         }
         const resumeId = `res-${import_crypto27.default.randomUUID()}`;
         if (!storageKey) {
+          const usageStartMs = Date.now();
           const usage = await storageProvider.getUserUsage(uid);
+          usageCheckMs = Date.now() - usageStartMs;
           if (usage.fileCount >= cfg2.maxResumesPerUser) {
             return sendError(
               res,
@@ -9714,6 +9725,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
               requestId
             );
           }
+          const putStartMs = Date.now();
           const stored = await storageProvider.putObject({
             uid,
             objectId: resumeId,
@@ -9722,6 +9734,7 @@ function createResumeStorageControllers(deps = defaultDeps) {
             mimeType: validated.mimeType,
             contentHash: validated.contentHash
           });
+          storagePutMs = Date.now() - putStartMs;
           storageKey = stored.storageKey;
           wroteNewObject = true;
           newlyStoredKey = storageKey;
@@ -9745,7 +9758,12 @@ function createResumeStorageControllers(deps = defaultDeps) {
           createdAt: nowIso,
           updatedAt: nowIso
         };
+        const metaSaveStartMs = Date.now();
         await metadataRepository.save(record, idToken);
+        const metadataSaveMs = Date.now() - metaSaveStartMs;
+        console.info(
+          `[ResumeStorage] [${requestId}] Upload stored: provider=${storageProvider.providerName} size=${validated.sizeBytes}B authMs=${authMs} metaListMs=${metadataListMs} usageMs=${usageCheckMs} putMs=${storagePutMs} metaSaveMs=${metadataSaveMs} totalMs=${Date.now() - requestStartMs}`
+        );
         return res.status(201).json({
           success: true,
           deduplicated: false,
@@ -9949,7 +9967,9 @@ function createResumeStorageControllers(deps = defaultDeps) {
           mimeType: req.file.mimetype,
           maxSizeBytes: cfg2.maxResumeFileSizeBytes
         });
+        const metaListStartMs = Date.now();
         const existingList = await metadataRepository.listByUser(uid, idToken);
+        const metadataListMs = Date.now() - metaListStartMs;
         const reusable = existingList.find(
           (rec) => (rec.storageProvider === "backend_fs" || rec.storageProvider === "tigris") && Boolean(rec.storageKey) && rec.contentHash === validated.contentHash
         );
@@ -10069,7 +10089,9 @@ function createResumeStorageControllers(deps = defaultDeps) {
           }
         }
         const storageKey = lookup.record.storageKey || "";
+        const metaListStartMs = Date.now();
         const existingList = await metadataRepository.listByUser(uid, idToken);
+        const metadataListMs = Date.now() - metaListStartMs;
         await metadataRepository.deleteRecord(resumeId, idToken);
         const stillReferenced = Boolean(
           storageKey && existingList.some((rec) => rec.id !== resumeId && rec.storageKey === storageKey)

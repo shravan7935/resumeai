@@ -428,13 +428,14 @@ export class TigrisResumeFileStorageProvider implements ResumeFileStorageProvide
     return `users/${parsed.uid}/resumes/${parsed.objectId}.${parsed.ext}`;
   }
 
-  private async sendWithRetry<T>(commandFactory: () => any): Promise<T> {
+  private async sendWithRetry<T>(commandFactory: () => any, timeoutOverrideMs?: number): Promise<T> {
     let attempt = 0;
+    const perAttemptTimeoutMs = timeoutOverrideMs ?? this.requestTimeoutMs;
     while (true) {
       attempt++;
       const abortSignal =
         typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(this.requestTimeoutMs)
+          ? AbortSignal.timeout(perAttemptTimeoutMs)
           : undefined;
       try {
         return (await this.client.send(commandFactory(), { abortSignal } as any)) as T;
@@ -449,6 +450,7 @@ export class TigrisResumeFileStorageProvider implements ResumeFileStorageProvide
 
   async putObject(params: PutResumeObjectParams): Promise<StoredResumeObject> {
     const storageKey = buildBackendStorageKey(params.uid, params.objectId, params.ext);
+    const putTimeoutMs = Math.max(this.requestTimeoutMs, 25000);
     await this.sendWithRetry(
       () =>
         new PutObjectCommand({
@@ -460,7 +462,8 @@ export class TigrisResumeFileStorageProvider implements ResumeFileStorageProvide
           Metadata: {
             'content-hash': params.contentHash,
           },
-        })
+        }),
+      putTimeoutMs
     );
 
     return {

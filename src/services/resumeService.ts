@@ -35,6 +35,18 @@ export interface UploadResumeOptions {
   targetRole: string;
   experienceLevel: string;
   jobDescription?: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * Computes an adaptive upload timeout (25s–45s) based on file size and
+ * Vercel's 60s serverless maxDuration so cold starts and 5 MB Tigris uploads
+ * do not fail prematurely.
+ */
+export function computeResumeUploadTimeoutMs(fileSizeBytes: number): number {
+  const safeBytes = Number.isFinite(fileSizeBytes) && fileSizeBytes > 0 ? fileSizeBytes : 0;
+  const sizeBonusMs = Math.ceil(safeBytes / (1024 * 1024)) * 3000;
+  return Math.min(45000, Math.max(25000, 25000 + sizeBonusMs));
 }
 
 /**
@@ -111,8 +123,21 @@ export async function uploadResume(
     formData.append('jobDescription', options.jobDescription.trim());
   }
 
+  const timeoutMs = computeResumeUploadTimeoutMs(file.size);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new Error('Resume upload was cancelled.');
+    }
+    options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const uploadStartMs = Date.now();
 
   let response: Response;
   try {
@@ -125,14 +150,28 @@ export async function uploadResume(
       signal: controller.signal,
     });
   } catch (err: unknown) {
+    const elapsedMs = Date.now() - uploadStartMs;
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Resume upload timed out after 6 seconds.');
+      if (options.signal?.aborted && !timedOut) {
+        throw new Error('Resume upload was cancelled.');
+      }
+      console.warn(
+        `[ResumeService] Upload timed out after ${elapsedMs}ms (limit=${timeoutMs}ms, size=${file.size}B)`
+      );
+      throw new Error(
+        `Resume upload timed out after ${Math.round(timeoutMs / 1000)} seconds while saving to private cloud storage. Please try again.`
+      );
     }
     const msg = err instanceof Error ? err.message : 'Network error during upload';
     throw new Error(`Resume upload failed: ${msg}`);
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
   }
+
+  console.info(
+    `[ResumeService] Upload request finished: status=${response.status} size=${file.size}B duration=${Date.now() - uploadStartMs}ms`
+  );
 
   if (!response.ok) {
     const msg = await parseResumeApiError(
@@ -746,13 +785,30 @@ export async function replaceResume(
     formData.append('jobDescription', options.jobDescription.trim());
   }
 
-  const response = await fetch(buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}`), {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: formData,
-  });
+  const timeoutMs = computeResumeUploadTimeoutMs(newFile.size);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(buildApiUrl(`/api/resumes/${encodeURIComponent(resumeId)}`), {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: formData,
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(
+        `Resume replacement timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`
+      );
+    }
+    const msg = err instanceof Error ? err.message : 'Network error during resume replacement';
+    throw new Error(`Unable to replace resume: ${msg}`);
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
     const msg = await parseResumeApiError(response, 'Unable to replace resume. Please try again.');
